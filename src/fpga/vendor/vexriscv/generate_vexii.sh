@@ -79,6 +79,10 @@
 set -e
 
 VARIANT="${1:-os25}"
+# Config family: gates the overlays and factor passes that are qualified for
+# one variant only.  It is the config name, except where a derived config
+# (configs/os30_c1a.cfg) names its base before sourcing the base .cfg.
+FAMILY="$VARIANT"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 VEXII_DIR="$SCRIPT_DIR/VexiiRiscv"
@@ -119,6 +123,8 @@ FETCH_READ_HOLD=0        # Preserve stalled reads using a registered selector.
 ALIGNER_PC_HOLD=0        # Preserve the buffered PC with a registered enable.
 FETCH_READY_FACTOR=0     # Factor the late dispatch hazard out of fetch control.
 FPU_MATCH_REG=0          # Precompute FPU register matches alongside pipeline IDs.
+INT_MATCH_REG=0          # Precompute integer register matches alongside pipeline IDs.
+ALIGNER_BUFFER_HOLD=0    # Register the aligner buffer capture enable (os25 skid front end; not the data word).
 FETCH_PIPELINE_HOLD=0    # Preserve fetch payloads with registered capture selectors.
 OS20_TIMING=0            # Qualified dual-issue frontend and FPU selection rewrites.
 FETCH_L1_PREFETCH=nl     # I$ hardware prefetch: nl (next line) or none.
@@ -126,6 +132,9 @@ RELAXED_LEARN=0          # 1 = register the branch-predictor update (+1 cycle).
 NO_SHIFT_TAPS=0          # 1 = keep Quartus from packing CPU pipeline FFs into RAM.
 FPU_I2F_PIPELINED=0      # 1 = fcvt.s.w[u] normalizes in-lane (no freeze, patch 0003).
 LSU_WRITE_REG=0          # 1 = register D$ bank writes, bypass them into reads.
+FETCH_L1_MEM_WIDTH_MIN=64 # I$ data bank word width (os30_c1a: 32, twice as deep).
+OS30_RVC_FACTOR=1        # 0 = skip the four hash-locked passes after the RVC pipeline.
+OS30_C1A_FACTOR=0        # 1 = apply os30_c1a-factor.patch (configs/os30_c1a.cfg).
 
 CONFIG="$SCRIPT_DIR/configs/$VARIANT.cfg"
 if [ ! -f "$CONFIG" ]; then
@@ -174,7 +183,7 @@ done
 # process can leave only its private temporary copy, never changed source.
 GENERATION_DIR="$VEXII_DIR"
 if [ "$OS30_RVC_PIPELINE" = 1 ]; then
-    [ "$VARIANT" = os30 ] || { echo "RVC pipeline is qualified only for os30" >&2; exit 1; }
+    [ "$FAMILY" = os30 ] || { echo "RVC pipeline is qualified only for os30" >&2; exit 1; }
     GENERATION_DIR=$(mktemp -d "$SCRIPT_DIR/.os30-rvc.XXXXXXXX")
     cleanup_os30_source() { rm -rf -- "$GENERATION_DIR"; }
     trap cleanup_os30_source EXIT
@@ -270,7 +279,7 @@ sbt -Dsbt.server.forcestart=true --batch "Test/runMain vexiiriscv.Generate \
       --with-rvm --with-rva --with-rvf --with-rvc \
       --with-rvZcbm \
       --with-fetch-l1 --fetch-l1-sets=$ICACHE_SETS --fetch-l1-ways=2 --fetch-l1-refill-count=$FETCH_REFILL_COUNT \
-      --fetch-l1-mem-data-width-min=64 \
+      --fetch-l1-mem-data-width-min=$FETCH_L1_MEM_WIDTH_MIN \
       --fetch-l1-read-at=1 --fetch-l1-hits-at=2 --fetch-l1-hit-at=2 \
       --fetch-l1-bank-muxes-at=2 --fetch-l1-bank-mux-at=3 --fetch-l1-ctrl-at=3 \
       --fetch-l1-hardware-prefetch=$FETCH_L1_PREFETCH --fetch-axi4 \
@@ -372,6 +381,12 @@ fi
 if [ "$FPU_MATCH_REG" = 1 ]; then
     perl "$SCRIPT_DIR/retime_fpu_matches.pl" "$OUTPUT"
 fi
+if [ "$INT_MATCH_REG" = 1 ]; then
+    perl "$SCRIPT_DIR/retime_int_matches.pl" "$OUTPUT"
+fi
+if [ "$ALIGNER_BUFFER_HOLD" = 1 ]; then
+    perl "$SCRIPT_DIR/retime_aligner_buffer.pl" "$OUTPUT" meta
+fi
 if [ "$FETCH_PIPELINE_HOLD" = 1 ]; then
     perl "$SCRIPT_DIR/retime_fetch_pipeline.pl" "$OUTPUT"
 fi
@@ -396,23 +411,29 @@ if [ "$OS30_FRONTEND_FLAT" = 1 ]; then
 fi
 
 # Exact os30 registered-RVC output only; other variants retain their chain.
-if [ "$OS30_RVC_PIPELINE" = 1 ]; then
+if [ "$OS30_RVC_PIPELINE" = 1 ] && [ "$OS30_RVC_FACTOR" = 1 ]; then
     perl "$SCRIPT_DIR/factor_os30_load_forward.pl" "$VARIANT" "$OUTPUT"
 fi
 
 # Exact os30 registered-RVC output only; other variants retain their chain.
-if [ "$OS30_RVC_PIPELINE" = 1 ]; then
+if [ "$OS30_RVC_PIPELINE" = 1 ] && [ "$OS30_RVC_FACTOR" = 1 ]; then
     perl "$SCRIPT_DIR/factor_os30_control_paths.pl" "$VARIANT" "$OUTPUT"
 fi
 
 # Exact os30 registered-RVC output only; other variants retain their chain.
-if [ "$OS30_RVC_PIPELINE" = 1 ]; then
+if [ "$OS30_RVC_PIPELINE" = 1 ] && [ "$OS30_RVC_FACTOR" = 1 ]; then
     perl "$SCRIPT_DIR/factor_os30_parallel_paths.pl" "$VARIANT" "$OUTPUT"
 fi
 
 # Exact os30 registered-RVC output only; other variants retain their chain.
-if [ "$OS30_RVC_PIPELINE" = 1 ]; then
+if [ "$OS30_RVC_PIPELINE" = 1 ] && [ "$OS30_RVC_FACTOR" = 1 ]; then
     perl "$SCRIPT_DIR/factor_os30_endpoint_paths.pl" "$VARIANT" "$OUTPUT"
+fi
+
+# os30_c1a: the os30 factor chain as one exact patch (the hash-locked scripts
+# above do not accept this elaboration).  Any mismatch fails; nothing is fuzzed.
+if [ "$OS30_C1A_FACTOR" = 1 ]; then
+    perl "$SCRIPT_DIR/factor_os30_c1a.pl" "$VARIANT" "$OUTPUT" "$SCRIPT_DIR/os30_c1a-factor.patch"
 fi
 
 mv -f "$OUTPUT" "$FINAL_OUTPUT"
