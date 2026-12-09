@@ -2972,6 +2972,9 @@ assign video_hs = vidout_hs;
         0;
 `endif
     wire arb_s_bcommit;
+`ifdef GC_ADAPTIVE_ARB
+    wire gc_gpu_behind;
+`endif
     axi_sdram_arbiter #(
         .GPU_COMMIT_B(SDRAM_WRITE_PIPE),
         // INCLUDE_SDRAM_MASKED_BURSTS (os25): partial-strobe GPU framebuffer
@@ -2988,6 +2991,9 @@ assign video_hs = vidout_hs;
 `endif
     ) sdram_arb (
         .clk(clk_cpu),
+`ifdef GC_ADAPTIVE_ARB
+        .gpu_behind(gc_gpu_behind),
+`endif
         .reset_n(sdram_cpu_reset_n),
         // M0: GPU (merged read + write)
         .m0_arvalid(gpu_mem_rd_arvalid), .m0_arready(gpu_mem_rd_arready),
@@ -3304,7 +3310,13 @@ assign video_hs = vidout_hs;
         // Fetch each line as sub-bursts of <= 40 words (4 per 640-wide 8bpp
         // line) so a CPU miss or GPU write waits behind one chunk instead
         // of a whole line.  See the parameter comment in the module.
-        .FETCH_CHUNK_WORDS(40)
+        .FETCH_CHUNK_WORDS(40),
+        // DE below opens at CRT_H_SYNC + CRT_H_BPORCH = 120, and a pixel
+        // read at x_count reaches vidout_rgb two clk_vid pixels later (the
+        // module's pipeline, then fb_pixel_safe).  Without a lead, Pocket
+        // screenshots show columns 0 and 1 black on every line and the last
+        // two source columns missing, at 320x240 and 320x200 alike.
+        .LCD_H_READ_LEAD(10'd2)
     ) scanout (
         .fetch_diag(scanout_fetch_diag),
         .clk_video(clk_vid),
@@ -3840,6 +3852,9 @@ gpu_core #(
     .GPU_WRITE_COMBINE(`ifdef INCLUDE_GPU_RENDER_CACHE 0 `else 1 `endif)
 ) gpu (
     .clk(clk_cpu),
+`ifdef GC_ADAPTIVE_ARB
+    .gpu_behind(gc_gpu_behind),
+`endif
     .reset_n(reset_n_cpu_media),
     .gpu_enable(1'b1),
     // AXI4 read master (ring fetch + texture)

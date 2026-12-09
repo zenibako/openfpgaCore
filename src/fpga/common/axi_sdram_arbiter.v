@@ -190,6 +190,13 @@ module axi_sdram_arbiter #(
     //   dbg_grant: 0=GPU(M0), 1=CPU(M1), 2=Bridge(M2), 3=AudioMix(M3)
     output wire [1:0]  dbg_arb_state,
     output wire        dbg_cpu_pending,
+`ifdef GC_ADAPTIVE_ARB
+    // Adaptive CPU priority (Half-Life co-design, SPEC 6.1): while the GPU's
+    // command ring is short (gpu_behind low) a pending CPU request is granted
+    // at the next arbitration point; while it is long the CPU guard keeps
+    // CPU_FAIR_THRESHOLD.  Audio and the M2 guard are unchanged.
+    input  wire        gpu_behind,
+`endif
     output wire [1:0]  dbg_grant
 );
 
@@ -213,6 +220,22 @@ reg       gpuq_w_done;         // final W accepted; hold idle until B
 // reaches the threshold, the CPU is granted unconditionally.  Resets
 // when the CPU gets a grant or has no pending request.
 reg [3:0] gpu_deficit;
+`ifdef GC_ADAPTIVE_ARB
+// gpu_behind low: the CPU guard fires at once (threshold 0), except right after
+// a CPU grant, where one grant to another pending master comes first
+// (threshold 1).  A CPU that always has a request out therefore cannot starve
+// the GPU, the audio mixer or M2; a waiting CPU is overtaken by at most one
+// transaction.  gpu_behind high: CPU_FAIR_THRESHOLD as before.
+reg gc_last_grant_cpu;
+always @(posedge clk) begin
+    if (!reset_n) gc_last_grant_cpu <= 1'b0;
+    else if (arb_state != ST_IDLE) gc_last_grant_cpu <= (grant == 2'd1);
+end
+wire [3:0] gc_cpu_fair_threshold = gpu_behind ? CPU_FAIR_THRESHOLD : {3'd0, gc_last_grant_cpu};
+`define GC_CPU_FAIR_THRESHOLD gc_cpu_fair_threshold
+`else
+`define GC_CPU_FAIR_THRESHOLD CPU_FAIR_THRESHOLD
+`endif
 wire cpu_pending = m1_arvalid | m1_awvalid;
 
 // Bridge (M2) fairness — see the header block.  Bumps on any non-M2 grant
@@ -240,10 +263,24 @@ localparam GPU_WQ_DEPTH = GPU_WRITE_QUEUE_DEPTH;
 localparam GPU_WQ_HIGH_WATERMARK = GPU_WQ_DEPTH - 2;
 localparam GPU_WQ_PTR_W = $clog2(GPU_WQ_DEPTH);
 
+`ifdef INCLUDE_SDRAM_WQ_MLAB
+(* ramstyle = "MLAB, no_rw_check" *) reg [31:0] gpu_wq_addr [0:GPU_WQ_DEPTH-1];
+// A valid downstream W reads an occupied entry; enqueue writes the free tail.
+// Entries retire only on B, and a full queue blocks enqueue. These addresses
+// therefore cannot alias while WVALID is asserted. Ignoring an invalid read
+// during a write permits MLAB inference without changing queue depth/latency.
+(* ramstyle = "MLAB, no_rw_check" *) reg [31:0] gpu_wq_data [0:GPU_WQ_DEPTH-1];
+(* ramstyle = "MLAB, no_rw_check" *) reg [3:0]  gpu_wq_strb [0:GPU_WQ_DEPTH-1];
+(* ramstyle = "MLAB, no_rw_check" *) reg        gpu_wq_last [0:GPU_WQ_DEPTH-1];
+// Full-strobe flags are fixed at enqueue, so the run scan reads one flag
+// vector instead of eight strobe ports (which would defeat MLAB inference).
+reg [GPU_WQ_DEPTH-1:0] gpu_wq_full_strobe;
+`else
 reg [31:0] gpu_wq_addr [0:GPU_WQ_DEPTH-1];
 reg [31:0] gpu_wq_data [0:GPU_WQ_DEPTH-1];
 reg [3:0]  gpu_wq_strb [0:GPU_WQ_DEPTH-1];
 reg        gpu_wq_last [0:GPU_WQ_DEPTH-1];
+`endif
 reg [GPU_WQ_PTR_W-1:0] gpu_wq_rd_ptr;
 reg [GPU_WQ_PTR_W-1:0] gpu_wq_wr_ptr;
 reg [GPU_WQ_PTR_W:0] gpu_wq_count;
@@ -302,6 +339,16 @@ wire [GPU_WQ_PTR_W-1:0] gwq_p7 = gpu_wq_rd_ptr + 3'd7;
 // chainK: entries 0..K are all present and full-strobe, with no WLAST strictly
 // before K — i.e. entries 0..K-1 are non-last (so the run never crosses an AW
 // boundary; it stops AT the first WLAST entry, including it).
+`ifdef INCLUDE_SDRAM_WQ_MLAB
+wire gwq_f0 = GPU_WQ_MASKED_MERGE || gpu_wq_full_strobe[gwq_p0];
+wire gwq_f1 = GPU_WQ_MASKED_MERGE || gpu_wq_full_strobe[gwq_p1];
+wire gwq_f2 = GPU_WQ_MASKED_MERGE || gpu_wq_full_strobe[gwq_p2];
+wire gwq_f3 = GPU_WQ_MASKED_MERGE || gpu_wq_full_strobe[gwq_p3];
+wire gwq_f4 = GPU_WQ_MASKED_MERGE || gpu_wq_full_strobe[gwq_p4];
+wire gwq_f5 = GPU_WQ_MASKED_MERGE || gpu_wq_full_strobe[gwq_p5];
+wire gwq_f6 = GPU_WQ_MASKED_MERGE || gpu_wq_full_strobe[gwq_p6];
+wire gwq_f7 = GPU_WQ_MASKED_MERGE || gpu_wq_full_strobe[gwq_p7];
+`else
 wire gwq_f0 = GPU_WQ_MASKED_MERGE || (gpu_wq_strb[gwq_p0] == 4'hF);
 wire gwq_f1 = GPU_WQ_MASKED_MERGE || (gpu_wq_strb[gwq_p1] == 4'hF);
 wire gwq_f2 = GPU_WQ_MASKED_MERGE || (gpu_wq_strb[gwq_p2] == 4'hF);
@@ -310,6 +357,7 @@ wire gwq_f4 = GPU_WQ_MASKED_MERGE || (gpu_wq_strb[gwq_p4] == 4'hF);
 wire gwq_f5 = GPU_WQ_MASKED_MERGE || (gpu_wq_strb[gwq_p5] == 4'hF);
 wire gwq_f6 = GPU_WQ_MASKED_MERGE || (gpu_wq_strb[gwq_p6] == 4'hF);
 wire gwq_f7 = GPU_WQ_MASKED_MERGE || (gpu_wq_strb[gwq_p7] == 4'hF);
+`endif
 wire gwq_fs0 = gwq_f0;
 wire gwq_c1 = gwq_fs0 && (gpu_wq_count >= 4'd2) && !gpu_wq_last[gwq_p0] && gwq_f1;
 wire gwq_c2 = gwq_c1  && (gpu_wq_count >= 4'd3) && !gpu_wq_last[gwq_p1] && gwq_f2;
@@ -469,6 +517,9 @@ always @(posedge clk or posedge reset) begin
             gpu_wq_addr[gpu_wq_wr_ptr] <= m0w_addr;
             gpu_wq_data[gpu_wq_wr_ptr] <= m0_wdata;
             gpu_wq_strb[gpu_wq_wr_ptr] <= m0_wstrb;
+`ifdef INCLUDE_SDRAM_WQ_MLAB
+            gpu_wq_full_strobe[gpu_wq_wr_ptr] <= (m0_wstrb == 4'hF);
+`endif
             gpu_wq_last[gpu_wq_wr_ptr] <= m0_w_post_last;
             gpu_wq_wr_ptr <= gpu_wq_wr_ptr + 1'b1;
             if (m0_w_post_last) begin
@@ -520,7 +571,7 @@ always @(posedge clk or posedge reset) begin
 
         case (arb_state)
         ST_IDLE: begin
-            if (cpu_pending && gpu_deficit >= CPU_FAIR_THRESHOLD) begin
+            if (cpu_pending && gpu_deficit >= `GC_CPU_FAIR_THRESHOLD) begin
                 grant <= 2'd1;
                 active_wr_gpuq <= 1'b0;
                 gpu_deficit <= 4'd0;
