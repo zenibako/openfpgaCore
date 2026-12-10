@@ -33,7 +33,10 @@ DEFS := INCLUDE_ANALOGIZER INCLUDE_HW_MIXER INCLUDE_TRANSLUC \
 # 19 -0.098 ns). The limit is one path inside the dual-issue CPU (lane 1
 # SRC1 -> lane 0 SRC2). Tightening the clock by 0.15 ns for the fitter only
 # made seeds 29-36 worse (mean -0.43 -> -0.56 ns).
-DEFS += INCLUDE_CLK95
+# Fork (2026-12-10, Chandler's choice): os20 stays at 100 MHz, so
+# INCLUDE_CLK95 is not set. The seed is the fork's last 100 MHz seed and
+# is provisional until re-swept with INCLUDE_SAVESTATE and the 128 KB D$.
+# DEFS += INCLUDE_CLK95
 
 # Fork addition: INCLUDE_SAVESTATE (APF save states / sleep) on top of
 # upstream's os20 module list. The committed seed was ranked upstream

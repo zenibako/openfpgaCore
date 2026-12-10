@@ -106,4 +106,7 @@ DEFS := INCLUDE_ANALOGIZER INCLUDE_HW_MIXER INCLUDE_TRANSLUC \
 # clock or corner; 15,774 ALMs, 299 M10K, 28 DSP. It is the only seed of
 # the 24 that closes (next: seed 16 -0.022 ns, seed 5 -0.078 ns; mean
 # -0.40 ns, 2 fail hold), so re-sweep whenever os25 logic changes.
-DEFS += INCLUDE_CLK95
+# Fork (2026-12-10, Chandler's choice): os25 stays at 100 MHz, so
+# INCLUDE_CLK95 is not set. The seed is the fork's last 100 MHz seed and
+# is provisional until re-swept with INCLUDE_SAVESTATE.
+# DEFS += INCLUDE_CLK95
