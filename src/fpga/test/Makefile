@@ -641,8 +641,8 @@ SYSTEM_FLAGS = -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-CASEINCOMPLETE \
 # ============================================================
 # Targets
 # ============================================================
-.PHONY: all sdram sdram-serialize sdram-native2 sdram-wcont0 sdram-all sdram-cont sram scanout scanout-lean analogchain gpu gpu-persp gpu-floor gpu-gpudemo gpu-acceptance gpu-acceptance-single gpu-acceptance-os30 gpu-acceptance-zraw gpu-acceptance-burst2 gpu-acceptance-all gpu-acceptance-nomac gpu-elab-nomac-noclip gpu-chain \
-        gpu-wrpath gpu-wstall scanout-race scanout-race-pocket axi-periph scaler-geom bridge-cmd savestate bridge-rx audio audio-mixer arbiter system system-mister run run-sram build clean \
+.PHONY: all sdram sdram-serialize sdram-native2 sdram-wcont0 sdram-all sdram-cont sram scanout scanout-lean scanout-halign analogchain gpu gpu-persp gpu-floor gpu-gpudemo gpu-acceptance gpu-acceptance-single gpu-acceptance-os30 gpu-acceptance-zraw gpu-acceptance-burst2 gpu-acceptance-all gpu-acceptance-nomac gpu-elab-nomac-noclip gpu-chain \
+        gpu-wrpath gpu-wstall scanout-race scanout-race-pocket axi-periph bridge-cmd scaler-geom savestate bridge-rx audio audio-mixer arbiter system system-mister run run-sram build clean \
         cram1-tex-chain cram1-cmap-chain gpu-cram1-repro
 
 all: sdram-all sram gpu gpu-persp axi-periph bridge-cmd savestate bridge-rx audio audio-mixer arbiter hps-bridge hps-mouse hps-keyboard skid ddr3-fb
@@ -665,6 +665,28 @@ gpu-math:
 
 lsu-coalescer-proof:
 	python3 ../../../tools/check_lsu_coalescer.py
+
+# CRAM0 (file loading, saves): the CRAM0 path of os30/core_top.v as it is, with
+# and without burst reads, against the pin-level chip model.  Refresh delays 0
+# and 4 for the burst build.  CRAM0_ROUNDS=20000 is the long run.
+.PHONY: cram0-burst cram0-async
+CRAM0_ROUNDS ?= 1000
+CRAM0_TB_SRCS = tb_cram0_burst.v $(TARGET_DIR)/cram0_cdc.v $(TARGET_DIR)/cram0_cdc_burst.v \
+	$(TARGET_DIR)/cram0_controller.v $(TARGET_DIR)/third_party/cram0_phy.sv \
+	$(TARGET_DIR)/cram1_controller.v $(TARGET_DIR)/cram1_phy.sv cram_chip_model.v altddio_out_stub.v
+cram0-burst: obj_dir_cram0_burst0/Vtb_cram0_burst obj_dir_cram0_burst4/Vtb_cram0_burst
+	./obj_dir_cram0_burst0/Vtb_cram0_burst $(CRAM0_ROUNDS)
+	./obj_dir_cram0_burst4/Vtb_cram0_burst $(CRAM0_ROUNDS)
+cram0-async: obj_dir_cram0_async/Vtb_cram0_burst
+	./obj_dir_cram0_async/Vtb_cram0_burst $(CRAM0_ROUNDS)
+obj_dir_cram0_burst0/Vtb_cram0_burst: CRAM0_TB_FLAGS = +define+INCLUDE_CRAM0_BURST -GREFRESH=0
+obj_dir_cram0_burst4/Vtb_cram0_burst: CRAM0_TB_FLAGS = +define+INCLUDE_CRAM0_BURST -GREFRESH=4
+obj_dir_cram0_%/Vtb_cram0_burst: $(CRAM0_TB_SRCS) $(TARGET_DIR)/os30/core_top.v tb_cram0_burst_main.cpp tb_cram0_burst_section.py
+	@mkdir -p $(@D)
+	python3 tb_cram0_burst_section.py $(TARGET_DIR)/os30/core_top.v $(@D)
+	$(VERILATOR) --cc --exe --build -O3 --x-initial unique -Wno-fatal -Wno-lint -Wno-MULTIDRIVEN \
+		$(CRAM0_TB_FLAGS) --top-module tb_cram0_burst --Mdir $(@D) -I$(@D) -I$(TARGET_DIR) -I$(COMMON_DIR) -I. \
+		$(CRAM0_TB_SRCS) $(@D)/fifo.v tb_cram0_burst_main.cpp
 
 .PHONY: lsu-shim
 lsu-shim: obj_dir_lsu_shim/Vlsu_axi_shim
@@ -803,6 +825,39 @@ $(SCANOUT_LEAN_DIR)/V$(SCANOUT_TOP): $(SCANOUT_SRCS) $(SCANOUT_CPP)
 		--top-module $(SCANOUT_TOP) --Mdir $(SCANOUT_LEAN_DIR) \
 		-I$(COMMON_DIR) \
 		$(SCANOUT_SRCS) $(SCANOUT_CPP)
+
+# Pocket LCD horizontal alignment: the scanout inside a copy of core_top's
+# DE window and fb_pixel_safe -> vidout_rgb path.  With LCD_H_READ_LEAD = 2
+# (what both Pocket core_tops set) the first DE slot must carry source
+# column 0 and the last the last column.  The LCD_H_READ_LEAD = 0 build is
+# the negative control: it must show the two-column shift the lead fixes.
+SCANOUT_HALIGN_SRCS = \
+	tb_scanout_halign.v \
+	altsyncram_stub.v \
+	$(COMMON_DIR)/video_CRT_scanout_indexed_BRAM.v
+SCANOUT_HALIGN_CPP = tb_scanout_halign_main.cpp
+SCANOUT_HALIGN_TOP = tb_scanout_halign
+SCANOUT_HALIGN_DIR = obj_dir_scanout_halign
+SCANOUT_HALIGN_LEAD0_DIR = obj_dir_scanout_halign_lead0
+
+scanout-halign: $(SCANOUT_HALIGN_DIR)/V$(SCANOUT_HALIGN_TOP) \
+                $(SCANOUT_HALIGN_LEAD0_DIR)/V$(SCANOUT_HALIGN_TOP)
+	@printf "\n=== Pocket LCD horizontal alignment (LCD_H_READ_LEAD=2) ===\n"
+	./$(SCANOUT_HALIGN_DIR)/V$(SCANOUT_HALIGN_TOP)
+	@printf "\n=== Negative control (LCD_H_READ_LEAD=0 must shift 2) ===\n"
+	./$(SCANOUT_HALIGN_LEAD0_DIR)/V$(SCANOUT_HALIGN_TOP) --expect-shift 2
+
+$(SCANOUT_HALIGN_DIR)/V$(SCANOUT_HALIGN_TOP): $(SCANOUT_HALIGN_SRCS) $(SCANOUT_HALIGN_CPP)
+	$(VERILATOR) $(VERILATOR_FLAGS_NOTRACE) \
+		--top-module $(SCANOUT_HALIGN_TOP) --Mdir $(SCANOUT_HALIGN_DIR) \
+		-I$(COMMON_DIR) \
+		$(SCANOUT_HALIGN_SRCS) $(SCANOUT_HALIGN_CPP)
+
+$(SCANOUT_HALIGN_LEAD0_DIR)/V$(SCANOUT_HALIGN_TOP): $(SCANOUT_HALIGN_SRCS) $(SCANOUT_HALIGN_CPP)
+	$(VERILATOR) $(VERILATOR_FLAGS_NOTRACE) -GLCD_H_READ_LEAD=0 \
+		--top-module $(SCANOUT_HALIGN_TOP) --Mdir $(SCANOUT_HALIGN_LEAD0_DIR) \
+		-I$(COMMON_DIR) \
+		$(SCANOUT_HALIGN_SRCS) $(SCANOUT_HALIGN_CPP)
 
 # ============================================================
 # Analogizer chain — scanout -> real Analogizer -> cart pins (VGA)
@@ -1112,21 +1167,27 @@ $(GPU_ACCEPT_OS30X_DIR)/V$(GPU_TOP): $(GPU_SRCS) $(GPU_ACCEPT_CPP)
 
 # The os30 bitstream compiles the os30-only GPU copies (variants/os30.sources:
 # common/os30/gpu_core.v, gpu_tex_cache.v, gpu_color_depth_cache.sv), which the
-# acceptance targets above never build.  These run the same os30 suite and -G
-# set as gpu-acceptance-os30-exact on those copies, with the variant's own
-# macro list (print-defs) and its render cache.  -halflife adds the os30
+# acceptance targets above never build.  These run the same os30 suite on those
+# copies, with the variant's own macro list (print-defs) and its render cache.
+# The read windows and the transform MAC come from that list too, by the rules
+# os30/core_top.v uses, so the suite runs the configuration that ships.  -halflife adds the os30
 # Half-Life profile (OS30_HALFLIFE=1): its GPU must render every stock case
-# unchanged while no Half-Life state command is issued.
+# unchanged, except those that use features the profile leaves out
+# (halflife_expected_failures.list).
 OS30_CORE_SRCS = tb_gpu.v altsyncram_stub.v $(COMMON_DIR)/os30/gpu_core.v \
 	$(COMMON_DIR)/gpu_geometry_worker.v $(COMMON_DIR)/gpu_edge_walker.v \
 	$(COMMON_DIR)/os30/gpu_tex_cache.v $(COMMON_DIR)/os30/gpu_color_depth_cache.sv
-OS30_CORE_FLAGS = +define+GPU_TB_OS30_CORE -I$(TARGET_DIR) \
-	-CFLAGS "-std=c++17 -O2 -DGPU_TEST_OS30_LEAN -DGPU_TEST_TRUECOLOR -DGPU_TEST_NO_PALETTE -DGPU_TEST_NO_PARAM_TRI -DGPU_TEST_NO_PARAM_SPAN_Q29 -DGPU_TEST_XFORM -DGPU_TEST_NO_CLIP_TRI" \
+os30_z_window = $(if $(filter INCLUDE_Z_WINDOW16,$(1)),16,$(if $(filter INCLUDE_Z_WINDOW8,$(1)),8,$(if $(filter INCLUDE_Z_BURST,$(1)),4,1)))
+os30_cb_window = $(if $(filter INCLUDE_CB_WINDOW1,$(1)),1,$(if $(filter INCLUDE_CB_WINDOW2,$(1)),2,4))
+# $(call os30_core_flags,<variant defs>)
+os30_core_flags = +define+GPU_TB_OS30_CORE -I$(TARGET_DIR) \
+	-CFLAGS "-std=c++17 -O2 -DGPU_TEST_OS30_LEAN -DGPU_TEST_TRUECOLOR -DGPU_TEST_NO_PALETTE -DGPU_TEST_NO_PARAM_TRI -DGPU_TEST_NO_PARAM_SPAN_Q29 -DGPU_TEST_XFORM $(if $(filter EXCLUDE_GPU_XFORM_MAC,$(1)),-DGPU_TEST_NO_MAC) -DGPU_TEST_NO_CLIP_TRI" \
 	-GINCLUDE_COMPACT_SPAN=0 -GINCLUDE_COLUMN_LIST=0 -GGPU_EW_PARALLEL_DIVS=0 \
 	-GINCLUDE_PARAM_TRI=0 -GINCLUDE_VERT_TRI=1 -GINCLUDE_PARAM_TRI_RECS=0 \
-	-GGPU_Z_READ_WINDOW=4 -GGPU_CB_READ_WINDOW=2 -GINCLUDE_DIRECT_COLOR=1 -GINCLUDE_COMBINE=1 \
+	-GGPU_Z_READ_WINDOW=$(call os30_z_window,$(1)) -GGPU_CB_READ_WINDOW=$(call os30_cb_window,$(1)) \
+	-GINCLUDE_DIRECT_COLOR=1 -GINCLUDE_COMBINE=1 \
 	-GINCLUDE_XFORM_RGB=1 -GINCLUDE_CLIP_TRI=0 -GINCLUDE_VTX_CACHE=1 \
-	-GINCLUDE_GPU_XFORM_MAC=1 -GINCLUDE_GPU_LIGHT=0 -GINCLUDE_PALETTE=0 \
+	-GINCLUDE_GPU_XFORM_MAC=$(if $(filter EXCLUDE_GPU_XFORM_MAC,$(1)),0,1) -GINCLUDE_GPU_LIGHT=0 -GINCLUDE_PALETTE=0 \
 	-GINCLUDE_PARAM_SPAN_Q29=0 -GGPU_WRITE_COMBINE=0
 OS30_VARIANT_DEFS = $(shell $(MAKE) --no-print-directory -s -C $(TARGET_DIR) print-defs VARIANT=os30)
 OS30_HL_VARIANT_DEFS = $(shell $(MAKE) --no-print-directory -s -C $(TARGET_DIR) print-defs VARIANT=os30 OS30_HALFLIFE=1)
@@ -1138,13 +1199,18 @@ gpu-acceptance-os30-core: $(GPU_ACCEPT_OS30C_DIR)/V$(GPU_TOP)
 	./$(GPU_ACCEPT_OS30C_DIR)/V$(GPU_TOP)
 gpu-acceptance-os30-halflife: $(GPU_ACCEPT_OS30HL_DIR)/V$(GPU_TOP)
 	@printf "\n=== GPU acceptance suite (os30 GPU copies, Half-Life profile) ===\n"
-	./$(GPU_ACCEPT_OS30HL_DIR)/V$(GPU_TOP)
+	./$(GPU_ACCEPT_OS30HL_DIR)/V$(GPU_TOP) > $(GPU_ACCEPT_OS30HL_DIR)/run.log || true
+	@grep "Acceptance Results" $(GPU_ACCEPT_OS30HL_DIR)/run.log
+	@sed -n 's/^  FAIL \([^ :]*\).*/\1/p' $(GPU_ACCEPT_OS30HL_DIR)/run.log | LC_ALL=C sort > $(GPU_ACCEPT_OS30HL_DIR)/failed.txt
+	@grep -v '^#' halflife_expected_failures.list | LC_ALL=C sort | diff - $(GPU_ACCEPT_OS30HL_DIR)/failed.txt \
+		&& echo "Half-Life profile: every failure is an expected one." \
+		|| { echo "Half-Life profile: failures differ from halflife_expected_failures.list (< expected, > found)"; exit 1; }
 $(GPU_ACCEPT_OS30C_DIR)/V$(GPU_TOP): $(OS30_CORE_SRCS) $(GPU_ACCEPT_CPP)
-	$(VERILATOR) $(VERILATOR_FLAGS) $(OS30_CORE_FLAGS) $(addprefix +define+,$(OS30_VARIANT_DEFS)) \
+	$(VERILATOR) $(VERILATOR_FLAGS) $(call os30_core_flags,$(OS30_VARIANT_DEFS)) $(addprefix +define+,$(OS30_VARIANT_DEFS)) \
 		--top-module $(GPU_TOP) --Mdir $(GPU_ACCEPT_OS30C_DIR) -I$(COMMON_DIR) \
 		$(OS30_CORE_SRCS) $(GPU_ACCEPT_CPP)
 $(GPU_ACCEPT_OS30HL_DIR)/V$(GPU_TOP): $(OS30_CORE_SRCS) $(GPU_ACCEPT_CPP)
-	$(VERILATOR) $(VERILATOR_FLAGS) $(OS30_CORE_FLAGS) $(addprefix +define+,$(OS30_HL_VARIANT_DEFS)) \
+	$(VERILATOR) $(VERILATOR_FLAGS) $(call os30_core_flags,$(OS30_HL_VARIANT_DEFS)) $(addprefix +define+,$(OS30_HL_VARIANT_DEFS)) \
 		--top-module $(GPU_TOP) --Mdir $(GPU_ACCEPT_OS30HL_DIR) -I$(COMMON_DIR) \
 		$(OS30_CORE_SRCS) $(GPU_ACCEPT_CPP)
 

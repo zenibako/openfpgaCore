@@ -45,8 +45,8 @@
 # src/fpga/vendor/vexriscv/configs/os30.cfg; its committed fitter seed in
 # seeds/os30.seed.
 
-# CPU/SDRAM runs at 100 MHz without INCLUDE_CLK90 or INCLUDE_CLK96.
-# This clock setting is experimental and has not passed timing.
+# CPU/SDRAM runs at 95 MHz (INCLUDE_CLK95, see the clock block below), where
+# it closes timing.
 # The shared os.bin adapts through the runtime CLK_FREQ_HZ sysreg (0xD4).
 # INCLUDE_CB_WINDOW2 (2026-07-26): the truecolor-blend dst read window at
 # 2 words instead of 4.  A/B/C fits at the stored seed: W=4 17,899 ALM
@@ -218,6 +218,32 @@ ifeq ($(OS30_SDRAM166),1)
 DEFS += INCLUDE_OS30_SDRAM166
 endif
 
+# Clock: 95 MHz by default (INCLUDE_CLK95, mf_pllram_95), the floor the
+# Pocket cores run at.  OS30_CLK95=0 builds the earlier 100 MHz os30, which
+# does not close timing, with seeds/os30-clk100.seed.  The Half-Life profile
+# and the SDRAM clock experiments keep their own clocks and seeds.
+#   make sweep VARIANT=os30 SWEEP_MIN=.. SWEEP_MAX=..
+# Seed 7 of seeds 1-24 (seeds/os30.seed), 2026-12-07: setup +0.180 ns,
+# TNS 0, worst hold +0.095 ns, no negative slack on any clock or corner;
+# 16,488 ALMs, 297 M10K, 42 DSP. 6 of the 24 seeds close (also 1, 23, 16, 9,
+# 17), mean -0.22 ns, 1 fails hold. Without the macros and fitter settings
+# below (variants/os30-clk95.qsf) the best of the same seeds was -0.383 ns
+# and the mean -1.07 ns.
+OS30_CLK95 ?= $(if $(filter 1,$(OS30_HALFLIFE) $(OS30_SDRAM166))$(OS30_SDRAM_FAST),0,1)
+ifeq ($(OS30_CLK95),1)
+DEFS += INCLUDE_CLK95
+# Timing only, same pixels (cd src/fpga/test && make gpu-acceptance-os30-core):
+# the span count words in registers instead of an M10K (GS_SPCOUNT_REG), the
+# edge walker's clip compare from precomputed increments
+# (INCLUDE_EW_CLAMP_SELECT), registered span-count flags
+# (INCLUDE_SP_COUNT_FLAGS).  GS_LIGHT_SCALE_REG is left out: outside the
+# Half-Life profile it changes 10 truecolor/RGB acceptance results.
+DEFS += GS_SPCOUNT_REG INCLUDE_EW_CLAMP_SELECT INCLUDE_SP_COUNT_FLAGS
+PROFILE_QSF := variants/os30-clk95.qsf
+else ifneq ($(OS30_HALFLIFE),1)
+SEED_FILE   := seeds/os30-clk100.seed
+endif
+
 # Opt-in experiment, never selected by a normal build or sweep: CPU/GPU stay
 # at 100 MHz, SDRAM runs at OS30_SDRAM_FAST=133|150|166 MHz from the same
 # VCO behind axi_sdram_clock_bridge.  CLK_FREQ_HZ stays 100 MHz.  SDRAM pin
@@ -257,7 +283,15 @@ DEFS += INCLUDE_SDRAM_WQ_MLAB INCLUDE_CPU_WRQ_MLAB
 # Exact compact-v7 same-triangle span lookahead (private integration candidate).
 DEFS += INCLUDE_SPAN_LOOKAHEAD
 
-# Saved seed (seeds/os30.seed), 2026-11-22: 8, for single-cycle shifts + early
+# 100 MHz seed (seeds/os30-clk100.seed, OS30_CLK95=0), 2026-12-06: 22, re-swept after the Pocket LCD
+# read lead (LCD_H_READ_LEAD, set to 2 in os30/core_top.v too). Seeds 1-32
+# at 100 MHz: seed 22 setup -0.816 ns, TNS -97.9 ns (main clock, both slow
+# corners), worst hold +0.015 ns; 16,099 ALMs, 298 M10K, 42 DSP. Next best:
+# seed 18 -0.969 ns (hold +0.094), seed 16 -0.980 ns (+0.075). The old seed
+# 8 now gives -1.228 ns; 3 of the 32 seeds fail hold, mean setup -1.27 ns.
+# Timing is not closed at 100 MHz.
+#
+# Previous saved seed, 2026-11-22: 8, for single-cycle shifts + early
 # BTB (configs/os30.cfg), raw-load engine excluded, MLAB write queues and depth
 # prefetch.  Seeds 1-12 at the configured 100 MHz: seed 8 setup -0.364 ns
 # (restricted Fmax 96.49 MHz, main-clock TNS -6.99 ns), worst hold +0.025 ns,
@@ -269,161 +303,87 @@ DEFS += INCLUDE_SPAN_LOOKAHEAD
 # seed 8 reproduces the same bitstream bit for bit (.rbf sha256 bf3fc8cd...).
 
 # ---------------------------------------------------------------------------
-# Half-Life profile: os30 plus the Half-Life private GPU extensions.
+# Half-Life profile: os30 reduced to what the Half-Life port uses, plus its GPU
+# and memory extensions.
 #   make build VARIANT=os30 OS30_HALFLIFE=1 JOB=os30-halflife
-# This is a DELTA on the os30 DEFS above (the base-variant choice lives here,
-# in one place): any later os30 change flows into it, and it keeps os30's CPU
-# netlist (configs/os30.cfg; the GSA block below selects configs/os30_c1a.cfg),
-# os30.qsf, os30.sources and seeds/os30.seed.
-# Adds:
-#   INCLUDE_GPU_SM64_GEOMETRY INCLUDE_GPU_GEOMETRY_WORKER  command-stream
-#       geometry worker (GPU_STATUS bits 10/11), as OS30_GEOMETRY_WORKER=1
-#   EXCLUDE_OS30_RAW_LOAD  omit the SM64 raw-LOAD engine (its window reads 0)
-#   INCLUDE_HLP_FRAGMENT   0x60 draw state, 0x61 fog table, 0x62 depth bias:
-#       GL depth functions, extended blends, inverse-depth fog (bit 12)
-#   INCLUDE_HLP_ALPHA      0x63 alpha plane / alpha test (bit 13; FRAGMENT)
-#   INCLUDE_HLP_WIDE       0x5d Q24.8 vertices in the worker (bit 14; worker)
+# Not a variant: a delta on the os30 DEFS above with its own settings file
+# (variants/os30-halflife.qsf), seed (seeds/os30-halflife.seed), CPU config
+# (os30_c1a) and image name (halflife.rbf_r, never over os30.rbf_r). Every
+# macro below is set here only; without them the shared files preprocess to
+# the same tokens.
+#
+# Removed from os30: the combiner, the VI output filter, depth prefetch (slower
+#   with the lightmap unit), early depth capture, the 16-entry GPU write queue
+#   (8), the 8-word depth window (4) and the blend destination window.
+# GPU command extensions (GPU_STATUS bits):
+#   INCLUDE_HLP_FRAGMENT        0x60 draw state: GL depth functions and extended
+#                               blends (bit 12)
+#   INCLUDE_HLP_ALPHA           0x63 alpha plane / alpha test (bit 13)
+#   INCLUDE_HLP_WIDE            0x5d Q24.8 vertices in the geometry worker (14)
 #   INCLUDE_HLP_POLYGON_OFFSET  0x64 slope-scaled depth offset (bit 15)
-#   INCLUDE_HLP_FETCH      0x5f fan / 0x65 command-list fetch on the arbiter's
-#       idle M2 read master (bits 16/17; WIDE)
-# Drops: INCLUDE_COMBINE (fog reuses the D channels; Half-Life never sets the
-#   combine bit), INCLUDE_VI_FILTER (unfiltered LCD output, as every qualified
-#   Half-Life core), INCLUDE_CB_WINDOW2 (4-word blend destination window, the
-#   configuration the extension's inserted stages were qualified with).
-# OS30_HALFLIFE_CLK90=1 adds INCLUDE_CLK90: the existing 90 MHz CPU/GPU/SDRAM
-#   preset (os.bin re-derives timers from CLK_FREQ_HZ); default stays 100 MHz.
-# KEEP_FIRMWARE_MIF defaults to 1 here: Half-Life ships against the published
-#   SDK os.bin, so `build` keeps firmware.mif (the other half of that link)
-#   instead of relinking it. Add FIRMWARE_MIF_SHA256=<sha256> to verify it.
-# The image installs as halflife.rbf_r, never over os30.rbf_r.
+#   INCLUDE_HLP_FETCH           0x5f fan / 0x65 command-list fetch on the
+#                               arbiter's idle M2 read master (bits 16/17)
+#   GC_TEX_UPLOAD_CMD           0x67 texture upload in the stream (bit 18)
+#   GC_LIGHTMAP_UNIT            0x66 lightmap in the first pass (bit 19)
+# Unused parts of those extensions and of os30, left out: GC_NO_FOG,
+#   GC_TRUECOLOR_ONLY, GC_NO_ALIAS, GC_NO_UART, GC_NO_MIRROR, GC_NO_VERT_TRI_CI,
+#   GC_NO_DEPTH_BIAS, GC_ALPHA_GT_ONLY (the alpha test has GREATER only).
+# Memory:
+#   INCLUDE_CRAM0_BURST   file loading and save read-back use burst reads:
+#                         CRAM1's controller on clk_74a and a 128-byte read
+#                         buffer (cram0_cdc_burst.v). 32 KB copies from CRAM0
+#                         take 122,000 instead of 437,000 CPU cycles.
+#   GC_ADAPTIVE_ARB       the CPU goes first at the SDRAM arbiter while the GPU
+#                         command ring is short
+#   GC_SCANOUT_CHUNK40    scanout fetches a line in 40-word chunks
+#   INCLUDE_AUDIO_MIXER_COMPACT  smaller mixer (os30_audio_mixer_compact.vh)
+# Timing only, same pixels: INCLUDE_HLP_BLEND_REGISTERS, INCLUDE_HLP_OFFSET_SPLIT,
+#   INCLUDE_TEX_HOLD_B_FREE, INCLUDE_EW_CLAMP_SELECT, INCLUDE_FETCH_DATA_UNGATE,
+#   INCLUDE_SP_COUNT_FLAGS, GS_LIGHT_SCALE_REG, GS_SPCOUNT_REG, and
+#   INCLUDE_HLP_FINISH_PIPE (one more cycle per extended-blend pixel).
+#
+# Seed 28 (seeds/os30-halflife.seed) of seeds 1-48 at 100 MHz: setup -0.861 ns,
+# worst hold +0.092 ns, 17,059 ALMs, 299 M10K, 46 DSP. The 48 seeds average
+# -1.30 ns and 5 of them fail hold; seed 6 (-0.847, +0.096) is the only one
+# better on both, by too little to replace a tested image. Timing is not closed
+# at 100 MHz: at the slow corners up to 482 endpoints fail, in the GPU (-0.861),
+# the audio mixer (-0.766), the CPU (-0.740) and the render cache (-0.703). Both
+# fast corners and all memory pins pass. OS30_HALFLIFE_CLK90=1 runs CPU, GPU and
+# SDRAM at 90 MHz (os.bin re-derives its timers); it needs its own seed.
+# GC_PERF=1 adds performance counters for diagnostic builds.
+# A clean build gives halflife.rbf_r sha256 f8d4d2ca..., the image played on a
+# Pocket on 2026-12-03 (with firmware.mif e9c16c31...).
+#
+# KEEP_FIRMWARE_MIF defaults to 1: Half-Life ships with the published SDK
+# os.bin, so `build` keeps firmware.mif, the other half of that link, instead
+# of relinking it. FIRMWARE_MIF_SHA256=<sha256> verifies it.
 ifeq ($(OS30_HALFLIFE),1)
 DEFS := $(filter-out INCLUDE_COMBINE INCLUDE_VI_FILTER INCLUDE_CB_WINDOW2 \
-          EXCLUDE_GPU_XFORM_MAC INCLUDE_GPU_SM64_GEOMETRY \
+          INCLUDE_Z_PREFETCH INCLUDE_EARLY_Z_CAPTURE INCLUDE_GPU_WQ16 \
+          INCLUDE_Z_WINDOW8 EXCLUDE_GPU_XFORM_MAC INCLUDE_GPU_SM64_GEOMETRY \
           INCLUDE_GPU_GEOMETRY_WORKER EXCLUDE_OS30_RAW_LOAD,$(DEFS)) \
+        INCLUDE_CRAM0_BURST \
         EXCLUDE_GPU_XFORM_MAC INCLUDE_GPU_SM64_GEOMETRY \
         INCLUDE_GPU_GEOMETRY_WORKER EXCLUDE_OS30_RAW_LOAD \
         INCLUDE_HLP_FRAGMENT INCLUDE_HLP_ALPHA INCLUDE_HLP_WIDE \
-        INCLUDE_HLP_POLYGON_OFFSET INCLUDE_HLP_FETCH
-# Depth prefetch (INCLUDE_Z_PREFETCH, from OS30_DEPTH_PREFETCH above) is kept
-# for Half-Life unless OS30_HALFLIFE_DEPTH_PREFETCH=0.  With it, the port's
-# Half-Life RTL checks give identical results to the prefetch-free build (GPU
-# triangle/fragment/alpha/wide/offset/fetch 1203/1203, geometry fetch, fragment
-# math, HW audio) with 1.58% fewer GPU cycles on the 1203-case suite.
-# Fit (2026-11-23, early-BTB CPU and depth prefetch, seeds 1-20 at 100 MHz):
-# best seed 2, setup -0.954 ns, worst hold +0.040 ns, 17,968 ALMs, 1,844 LABs,
-# 307 M10K, 50 DSP; the port pins it (vendor/core-pin.json).  Timing is not
-# closed at 100 MHz.
-# Refit (2026-11-24, + INCLUDE_TEX_HOLD_B_FREE, two-cycle blend finish,
-# depth-bias predecode; seeds 1-16): seed 10, all-corner setup -1.116 ns,
-# worst hold +0.110 ns, 18,089 ALMs; port-B skid +2.25 ns, blend finish
-# +0.32 ns.  Timing is not closed at 100 MHz.
-OS30_HALFLIFE_DEPTH_PREFETCH ?= 1
-ifneq ($(OS30_HALFLIFE_DEPTH_PREFETCH),1)
-DEFS := $(filter-out INCLUDE_Z_PREFETCH,$(DEFS))
-endif
-# Timing only, same pixels and cycles: separate hit/miss blend product
-# registers (OS30_HALFLIFE_BLEND_REGISTERS=0 drops them) and the polygon-offset
-# magnitude/sign split (add-or-subtract in the sum stage, no extra stage).
-OS30_HALFLIFE_BLEND_REGISTERS ?= 1
-ifeq ($(OS30_HALFLIFE_BLEND_REGISTERS),1)
-DEFS += INCLUDE_HLP_BLEND_REGISTERS
-endif
-DEFS += INCLUDE_HLP_OFFSET_SPLIT
-# Timing only, same pixels and cycles: the texture cache's port-B skid
-# (colormap / alpha-plane responses) loads under a registered enable instead
-# of the fragment pipe's stall cone.
-DEFS += INCLUDE_TEX_HOLD_B_FREE
-# Same pixels, one more cycle per extended-blend pixel: copy the selected
-# blend sums into fabric registers before normalizing (two-cycle finish).
-# The one-cycle form (OS30_HALFLIFE_FINISH_PIPE=0) normalizes straight from
-# the DSP result registers and misses setup by up to 0.8-1.5 ns at the slow
-# corners; this form closes it.  Cost on the Half-Life replay captures:
-# 1.8-4.5% more GPU busy cycles, frame hashes unchanged.
-OS30_HALFLIFE_FINISH_PIPE ?= 1
-ifeq ($(OS30_HALFLIFE_FINISH_PIPE),1)
-DEFS += INCLUDE_HLP_FINISH_PIPE
-endif
+        INCLUDE_HLP_POLYGON_OFFSET INCLUDE_HLP_FETCH \
+        INCLUDE_HLP_BLEND_REGISTERS INCLUDE_HLP_OFFSET_SPLIT \
+        INCLUDE_TEX_HOLD_B_FREE INCLUDE_HLP_FINISH_PIPE INCLUDE_HLP_FOG_M10K \
+        INCLUDE_AUDIO_MIXER_COMPACT \
+        INCLUDE_EW_CLAMP_SELECT INCLUDE_FETCH_DATA_UNGATE INCLUDE_SP_COUNT_FLAGS \
+        GC_NO_FOG GC_TRUECOLOR_ONLY GC_NO_ALIAS GC_NO_UART GC_NO_MIRROR \
+        GC_NO_VERT_TRI_CI GC_NO_DEPTH_BIAS GC_ALPHA_GT_ONLY \
+        GC_SCANOUT_CHUNK40 GC_TEX_UPLOAD_CMD GC_LIGHTMAP_UNIT GC_ADAPTIVE_ARB \
+        INCLUDE_CB_WINDOW1 GS_LIGHT_SCALE_REG GS_SPCOUNT_REG
 ifeq ($(OS30_HALFLIFE_CLK90),1)
 DEFS += INCLUDE_CLK90
-endif
-# The fog table (512x18) uses one M10K instead of 16 MLABs (about 210 ALMs);
-# OS30_HALFLIFE_FOG_MLAB=1 keeps the MLAB form. Same values every cycle.
-ifneq ($(OS30_HALFLIFE_FOG_MLAB),1)
-DEFS += INCLUDE_HLP_FOG_M10K
-endif
-# Area: the platform compaction of the retained Quake2 release the deployed
-# Half-Life core was built on (behaviour-identical; mixer stays /4).  The GPU
-# write queue and CPU posted-write FIFO in MLAB (INCLUDE_SDRAM_WQ_MLAB,
-# INCLUDE_CPU_WRQ_MLAB) come from the os30 DEFS above; this adds
-#   INCLUDE_AUDIO_MIXER_COMPACT compact mixer (os30_audio_mixer_compact.vh)
-# plus variants/os30-halflife.qsf (SDRAM write buffer in one M10K).
-DEFS += INCLUDE_AUDIO_MIXER_COMPACT
-PROFILE_QSF := variants/os30-halflife.qsf
-ifeq ($(OS30_HALFLIFE_SPEED),1)
-PROFILE_QSF += variants/os30-halflife-speed.qsf
-endif
-# ---------------------------------------------------------------------------
-# CPU/GPU co-design (gc_spec/SPEC.md, milestones M0-M4).  Every macro below is
-# set here only; with none of them the shared files preprocess token-identically
-# to the card core.  OS30_HALFLIFE_GC=0 gives the card core again.
-#   M0 timing step A (same pixels, same cycles):
-#     INCLUDE_EW_CLAMP_SELECT    edge-walker ceil/clip picks precomputed results
-#     INCLUDE_FETCH_DATA_UNGATE  fetch queue data is not gated by the header compare
-#     INCLUDE_SP_COUNT_FLAGS     registered sp_count != 0 / == 1
-#     (+ three SDC exceptions through VERILOG_MACROs in os30-halflife-gc.qsf)
-#   M0 removals (SPEC 3):
-#     GC_NO_FOG GC_TRUECOLOR_ONLY GC_NO_ALIAS GC_NO_UART GC_NO_MIRROR
-#     GC_NO_VERT_TRI_CI GC_NO_DEPTH_BIAS GC_ALPHA_GT_ONLY
-#   M0 fabric: GC_SCANOUT_CHUNK40  scanout fetches a line in 40-word chunks
-#   M2: GC_TEX_UPLOAD_CMD   command 0x67, texture upload in the stream (STATUS bit 18)
-#   M3: GC_LIGHTMAP_UNIT    command 0x66, lightmap in the first pass (STATUS bit 19)
-#   M4: GC_ADAPTIVE_ARB     CPU-first SDRAM arbitration while the ring is short
-#   GC_PERF=1 adds GC_PERF_COUNTERS (diagnostic builds only, off in the release).
-OS30_HALFLIFE_GC ?= 1
-ifeq ($(OS30_HALFLIFE_GC),1)
-OS30_HALFLIFE_EW_CLAMP_SELECT ?= 1
-ifeq ($(OS30_HALFLIFE_EW_CLAMP_SELECT),1)
-DEFS += INCLUDE_EW_CLAMP_SELECT
-endif
-DEFS += INCLUDE_FETCH_DATA_UNGATE INCLUDE_SP_COUNT_FLAGS
-DEFS += GC_NO_FOG GC_TRUECOLOR_ONLY GC_NO_ALIAS GC_NO_UART GC_NO_MIRROR \
-        GC_NO_VERT_TRI_CI GC_NO_DEPTH_BIAS GC_ALPHA_GT_ONLY
-DEFS += GC_SCANOUT_CHUNK40
-GC_UPLOAD ?= 1
-ifeq ($(GC_UPLOAD),1)
-DEFS += GC_TEX_UPLOAD_CMD
-endif
-GC_LIGHTMAP ?= 1
-ifeq ($(GC_LIGHTMAP),1)
-DEFS += GC_LIGHTMAP_UNIT
-endif
-GC_ARB ?= 1
-ifeq ($(GC_ARB),1)
-DEFS += GC_ADAPTIVE_ARB
 endif
 ifeq ($(GC_PERF),1)
 DEFS += GC_PERF_COUNTERS
 endif
-PROFILE_QSF += variants/os30-halflife-gc.qsf
-# GSA-A area combination (gs_study/STUDY.md, qualification in gs_impl).  Set here only;
-# OS30_HALFLIFE_GSA=0 gives the M0-M4 co-design core again.
-#   drops: INCLUDE_Z_PREFETCH (depth prefetch: slower on Half-Life with the lightmap unit),
-#          INCLUDE_GPU_WQ16 (8-entry GPU write queue), INCLUDE_EARLY_Z_CAPTURE,
-#          INCLUDE_Z_WINDOW8 (four-word depth window through INCLUDE_Z_BURST)
-#   adds:  INCLUDE_CB_WINDOW1 (no blend destination window),
-#          GS_LIGHT_SCALE_REG, GS_SPCOUNT_REG (timing only, same pixels and cycles)
-#   CPU:   VEXII_CFG=os30_c1a (configs/os30_c1a.cfg → VexiiRiscv_os30_c1a.v) = os30.cfg +
-#          32-bit I$ banks + 14-bit BTB hash, AMO and LR/SC kept (same ISA;
-#          lockstep-qualified against VexiiRiscv_os30.v).
-OS30_HALFLIFE_GSA ?= 1
-ifeq ($(OS30_HALFLIFE_GSA),1)
-DEFS := $(filter-out INCLUDE_Z_PREFETCH INCLUDE_GPU_WQ16 INCLUDE_EARLY_Z_CAPTURE \
-          INCLUDE_Z_WINDOW8,$(DEFS)) INCLUDE_CB_WINDOW1 GS_LIGHT_SCALE_REG GS_SPCOUNT_REG
-VEXII_CFG := os30_c1a
-endif
-# private experiment knobs
-DEFS := $(filter-out $(GC_DROP),$(DEFS)) $(GC_ADD)
-endif
+VEXII_CFG         := os30_c1a
+PROFILE_QSF       := variants/os30-halflife.qsf
+SEED_FILE         := seeds/os30-halflife.seed
 KEEP_FIRMWARE_MIF ?= 1
-BITSTREAM ?= halflife
+BITSTREAM         ?= halflife
 endif
