@@ -1148,8 +1148,8 @@ $(GPU_ACCEPT_OS30X_DIR)/V$(GPU_TOP): $(GPU_SRCS) $(GPU_ACCEPT_CPP)
 # acceptance targets above never build.  These run the same os30 suite on those
 # copies, with the variant's own macro list (print-defs) and its render cache.
 # The read windows and the transform MAC come from that list too, by the rules
-# os30/core_top.v uses, so the suite runs the configuration that ships.  -halflife adds the os30
-# Half-Life profile (OS30_HALFLIFE=1): its GPU must render every stock case
+# os30/core_top.v uses.  -core runs the classic os30 (OS30_CLASSIC=1); -halflife runs
+# the standard os30, the Half-Life profile (OS30_HALFLIFE=1): its GPU must render every stock case
 # unchanged, except those that use features the profile leaves out
 # (halflife_expected_failures.list).
 OS30_CORE_SRCS = tb_gpu.v altsyncram_stub.v $(COMMON_DIR)/os30/gpu_core.v \
@@ -1167,7 +1167,7 @@ os30_core_flags = +define+GPU_TB_OS30_CORE -I$(TARGET_DIR) \
 	-GINCLUDE_XFORM_RGB=1 -GINCLUDE_CLIP_TRI=0 -GINCLUDE_VTX_CACHE=1 \
 	-GINCLUDE_GPU_XFORM_MAC=$(if $(filter EXCLUDE_GPU_XFORM_MAC,$(1)),0,1) -GINCLUDE_GPU_LIGHT=0 -GINCLUDE_PALETTE=0 \
 	-GINCLUDE_PARAM_SPAN_Q29=0 -GGPU_WRITE_COMBINE=0
-OS30_VARIANT_DEFS = $(shell $(MAKE) --no-print-directory -s -C $(TARGET_DIR) print-defs VARIANT=os30)
+OS30_VARIANT_DEFS = $(shell $(MAKE) --no-print-directory -s -C $(TARGET_DIR) print-defs VARIANT=os30 OS30_CLASSIC=1)
 OS30_HL_VARIANT_DEFS = $(shell $(MAKE) --no-print-directory -s -C $(TARGET_DIR) print-defs VARIANT=os30 OS30_HALFLIFE=1)
 GPU_ACCEPT_OS30C_DIR = obj_dir_gpu_acceptance_os30c
 GPU_ACCEPT_OS30HL_DIR = obj_dir_gpu_acceptance_os30hl

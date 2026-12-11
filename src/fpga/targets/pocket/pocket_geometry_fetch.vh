@@ -56,16 +56,25 @@ always @* begin
         // header compare gates the write enable alone, not the 32 data bits.
         HEADER: begin word_out=input_data;if(take&&input_data!=32'h5f000002&&input_data!=32'h65000002)emit=1;end
         PASS: begin word_out=input_data;if(take)emit=1;end
+        // The generated words likewise: only the write enable waits for the
+        // queue-space compare (write_ptr - output_rdptr).
+        UPLOAD: begin word_out=32'h5d000000|{19'd0,left};if(space)emit=1;end
+        DATA: begin word_out=m_rdata;if(m_rvalid)emit=1;end
+        TRI_HEADER: begin word_out=32'h5b000001;if(space)emit=1;end
+        TRI_DATA: begin
+            word_out=({30'd0,cull}<<15)|({26'd0,triangle+6'd1}<<10)|({26'd0,triangle}<<5);
+            if(space)emit=1;
+        end
 `else
         HEADER: if(take&&input_data!=32'h5f000002&&input_data!=32'h65000002)begin emit=1;word_out=input_data;end
         PASS: if(take)begin emit=1;word_out=input_data;end
-`endif
         UPLOAD: if(space)begin emit=1;word_out=32'h5d000000|{19'd0,left};end
         DATA: if(m_rvalid)begin emit=1;word_out=m_rdata;end
         TRI_HEADER: if(space)begin emit=1;word_out=32'h5b000001;end
         TRI_DATA: if(space)begin
             emit=1;word_out=({30'd0,cull}<<15)|({26'd0,triangle+6'd1}<<10)|({26'd0,triangle}<<5);
         end
+`endif
         default:;
     endcase
 end

@@ -5,6 +5,15 @@
 #------------------------------------------------------------------------------
 # Pocket variant: os30 — Quake2 / SM64 (3D, pure triangles).
 #
+# STANDARD os30 (2026-12-10) IS THE HALF-LIFE PROFILE AT 95 MHz: a plain
+# `make build VARIANT=os30` builds OS30_HALFLIFE=1 OS30_HALFLIFE_CLK95=1 (the
+# Half-Life block below: fragment/alpha/wide/polygon-offset/fetch GPU, gc
+# commands, CRAM0 burst reads; seed 36), and the SDK ships that image as
+# os30.rbf_r. It leaves out the texel*C+D combiner, the VI filter, depth
+# prefetch/early-Z, 8-bit span pixels, the 0x4B CI triangle and texture mirror
+# (src/fpga/test/halflife_expected_failures.list). OS30_CLASSIC=1 builds the
+# previous os30 described below (seed 7 at 95 MHz); it is not shipped.
+#
 # Hardware vert-tri plane derivation (0x4A/0x4B), truecolor RGB565, the
 # texel*C+D combiner (HILITE/specular,
 # e.g. the Mario head), HW mixer. INCLUDE_Z_WINDOW8 selects an eight-word
@@ -79,6 +88,14 @@
 # artifacts (letter lines / water moiré): the port samples nearest-only,
 # the real N64 hid the same aliasing behind its VI resampler.  ~30 ALMs in
 # the slack-rich clk_analog domain.
+# Standard os30 = the Half-Life profile at 95 MHz unless OS30_CLASSIC=1.
+OS30_CLASSIC ?= 0
+ifneq ($(OS30_CLASSIC),1)
+OS30_HALFLIFE ?= 1
+OS30_HALFLIFE_CLK95 ?= $(if $(filter 1,$(OS30_HALFLIFE_CLK90)),0,1)
+else
+OS30_HALFLIFE := 0
+endif
 DEFS := INCLUDE_VERT_TRI INCLUDE_DIRECT_COLOR INCLUDE_COMBINE INCLUDE_Z_BURST \
         VEXII_CPU_OS30 INCLUDE_HW_MIXER INCLUDE_TEX_MEM \
         INCLUDE_CB_WINDOW2 INCLUDE_VI_FILTER \
@@ -354,9 +371,6 @@ DEFS += INCLUDE_SPAN_LOOKAHEAD
 # A clean build gives halflife.rbf_r sha256 f8d4d2ca..., the image played on a
 # Pocket on 2026-12-03 (with firmware.mif e9c16c31...).
 #
-# KEEP_FIRMWARE_MIF defaults to 1: Half-Life ships with the published SDK
-# os.bin, so `build` keeps firmware.mif, the other half of that link, instead
-# of relinking it. FIRMWARE_MIF_SHA256=<sha256> verifies it.
 ifeq ($(OS30_HALFLIFE),1)
 DEFS := $(filter-out INCLUDE_COMBINE INCLUDE_VI_FILTER INCLUDE_CB_WINDOW2 \
           INCLUDE_Z_PREFETCH INCLUDE_EARLY_Z_CAPTURE INCLUDE_GPU_WQ16 \
@@ -378,12 +392,44 @@ DEFS := $(filter-out INCLUDE_COMBINE INCLUDE_VI_FILTER INCLUDE_CB_WINDOW2 \
 ifeq ($(OS30_HALFLIFE_CLK90),1)
 DEFS += INCLUDE_CLK90
 endif
+# OS30_HALFLIFE_CLK95=1: the profile at the 95 MHz Pocket clock (INCLUDE_CLK95,
+# mf_pllram_95), with its own seed file (seeds/os30-halflife-clk95.seed).
+#   make build VARIANT=os30 OS30_HALFLIFE=1 OS30_HALFLIFE_CLK95=1 JOB=os30-halflife-clk95
+# Fitter settings appended after os30-halflife.qsf (OS30_HALFLIFE_CLK95_SPEED):
+#   3 (default) os30-halflife-clk95.qsf (PLL) + -effort.qsf (high-performance
+#     effort, register duplication; synthesis stays AREA) + -physyn.qsf (physical
+#     synthesis combinational resynthesis, retiming, extra effort)
+#   2 PLL + effort only;  0 PLL only;  1 the os30-clk95 speed settings
+# Seeds at 95 MHz, firmware.mif e9c16c31 (setup ns, slow corners):
+#   SPEED=1 seeds 1-4: best -0.417, ~17,950 ALMs (SPEED synthesis fills the part)
+#   SPEED=0 seeds 1-4: best -0.421, ~17,050 ALMs
+#   SPEED=2 seeds 1-4: best -0.280 (mean -0.45); with the two fixes below, seeds
+#     1-8 best -0.420 (mean -0.79): the fixes move the failures, seeds dominate
+#   SPEED=3 seeds 1-40: seed 36 +0.007 ns, TNS 0, worst hold +0.098 ns, every
+#     clock and corner non-negative; 17,955 ALMs (97%), 299 M10K, 46 DSP. Next:
+#     seed 40 -0.060, seed 1 -0.151, seed 14 -0.165. 1 of 40 closes; mean -0.42.
+# Timing only, same pixels (gpu-acceptance-os30-halflife with this macro list:
+# 110 pass, the same 58 expected failures; with -DGPU_TEST_GEOMETRY all 32
+# geometry/cull cases identical with and without INCLUDE_GEOM_CULL_PIPE):
+#   INCLUDE_GEOM_CULL_PIPE  geometry worker cull decision one cycle after the
+#                           determinant (common/gpu_geometry_worker.v)
+#   INCLUDE_FETCH_DATA_UNGATE (already in the profile) now also ungates the
+#                           generated fetch words (pocket_geometry_fetch.vh)
+OS30_HALFLIFE_CLK95_SPEED ?= 3
+ifeq ($(OS30_HALFLIFE_CLK95),1)
+DEFS += INCLUDE_CLK95 INCLUDE_GEOM_CULL_PIPE
+endif
 ifeq ($(GC_PERF),1)
 DEFS += GC_PERF_COUNTERS
 endif
 VEXII_CFG         := os30_c1a
 PROFILE_QSF       := variants/os30-halflife.qsf
 SEED_FILE         := seeds/os30-halflife.seed
-KEEP_FIRMWARE_MIF ?= 1
-BITSTREAM         ?= halflife
+ifeq ($(OS30_HALFLIFE_CLK95),1)
+PROFILE_QSF       += $(if $(filter 1,$(OS30_HALFLIFE_CLK95_SPEED)),variants/os30-clk95.qsf,variants/os30-halflife-clk95.qsf $(if $(filter 2 3,$(OS30_HALFLIFE_CLK95_SPEED)),variants/os30-halflife-clk95-effort.qsf) $(if $(filter 3,$(OS30_HALFLIFE_CLK95_SPEED)),variants/os30-halflife-clk95-physyn.qsf))
+SEED_FILE         := seeds/os30-halflife-clk95.seed
+endif
+# As standard os30 it pairs with the os.bin built from the same firmware link
+# (like os20/os25), so the MIF is rebuilt by default; a game that pins an
+# already published os.bin passes KEEP_FIRMWARE_MIF=1 FIRMWARE_MIF_SHA256=<sha>.
 endif

@@ -1,0 +1,6 @@
+# os30 Half-Life profile at 95 MHz, OS30_HALFLIFE_CLK95_SPEED=3: appended after
+# os30-halflife-clk95-effort.qsf. Fitter-only physical synthesis: combinational
+# resynthesis, register retiming and extra effort (sequentially equivalent).
+set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC ON
+set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING ON
+set_global_assignment -name PHYSICAL_SYNTHESIS_EFFORT EXTRA
