@@ -203,7 +203,8 @@ const char *of_log_qr_text(size_t *len, bool *keep_end) {
  * malloc'd; NULL if memory ran out. */
 #define OFLOG_MAX_KEPT 64
 static char *oflog_keep_earlier(const char *text, size_t len, size_t *kept_len) {
-    char *kept = (char *) malloc(OFLOG_REPORTS + OFLOG_EARLIER + 2);
+    /* Reports, a newline each that lacks one, a blank line, then the end. */
+    char *kept = (char *) malloc(OFLOG_REPORTS + OFLOG_MAX_KEPT + 1 + OFLOG_EARLIER);
     if (kept == NULL) return NULL;
     /* The end of the earlier log is kept as it is; reports inside it are not copied twice. */
     size_t from = len > OFLOG_EARLIER ? len - OFLOG_EARLIER : 0;
