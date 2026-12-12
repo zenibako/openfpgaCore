@@ -63,6 +63,11 @@ DEFS := INCLUDE_ANALOGIZER INCLUDE_HW_MIXER INCLUDE_TRANSLUC \
 # Fetch/FPU, clamp staging and audio/RAM trials did not improve this fit.
 # 2026-11-17, /4 mixer mix-down and scanout sub-bursts: seed 25 estimates
 # 96.16 MHz, setup -0.399 ns, worst hold +0.102 ns; 15,525 ALMs, 296 M10Ks.
+# 2026-12-06, re-swept after the Pocket LCD read lead (LCD_H_READ_LEAD):
+# seed 11 of seeds 5-20 (seeds/os25.seed) estimates 95.78 MHz, setup
+# -0.478 ns, TNS -21.7 ns (main clock, both slow corners), worst hold
+# +0.076 ns; 15,758 ALMs, 299 M10K, 28 DSP. The old seed 15 now gives
+# -0.814 ns; 4 of the 16 seeds fail hold, mean setup -0.97 ns.
 
 # CPU uploads reuse the existing GPU command ring and avoid SDRAM DMA reads.
 # Gather masked framebuffer writes into SDRAM bursts; no triangle/depth
@@ -90,3 +95,18 @@ DEFS := INCLUDE_ANALOGIZER INCLUDE_HW_MIXER INCLUDE_TRANSLUC \
 # Consecutive GPU framebuffer words that carry partial byte enables join the
 # arbiter's native SDRAM burst like full words (DQM applies the byte enables),
 # and a burst is drained once its final beat is queued instead of 2 + 6.
+
+# CPU/GPU/SDRAM clock: 95 MHz (megafunctions/mf_pllram_95.v, listed in
+# variants/os25.qsf).  100 MHz does not close timing on this variant; the
+# SDRAM chip clock keeps the 216-degree phase of the 100 MHz tuning, refresh
+# is rescaled (core_top.v), and CLK_FREQ_HZ (sysreg 0xD4) reports 95 MHz so
+# the shared os.bin derives its timers from it.
+# Saved seed (seeds/os25.seed), 2026-12-06: 9 of seeds 1-24 at 95 MHz,
+# setup +0.065 ns, TNS 0, worst hold +0.061 ns, no negative slack on any
+# clock or corner; 15,774 ALMs, 299 M10K, 28 DSP. It is the only seed of
+# the 24 that closes (next: seed 16 -0.022 ns, seed 5 -0.078 ns; mean
+# -0.40 ns, 2 fail hold), so re-sweep whenever os25 logic changes.
+# Fork (2026-12-10, Chandler's choice): os25 stays at 100 MHz, so
+# INCLUDE_CLK95 is not set. The seed is the fork's last 100 MHz seed and
+# is provisional until re-swept with INCLUDE_SAVESTATE.
+# DEFS += INCLUDE_CLK95
