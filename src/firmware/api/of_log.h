@@ -198,32 +198,45 @@ const char *of_log_qr_text(size_t *len, bool *keep_end) {
     return oflog_history;
 }
 
-/* Every whole report in text, then its end: what a new file keeps of an
- * earlier one. malloc'd; NULL if there is nothing or memory ran out. */
+/* Every whole report in text (the newest that fit OFLOG_REPORTS, oldest
+ * dropped whole), then its end: what a new file keeps of an earlier one.
+ * malloc'd; NULL if memory ran out. */
+#define OFLOG_MAX_KEPT 64
 static char *oflog_keep_earlier(const char *text, size_t len, size_t *kept_len) {
     char *kept = (char *) malloc(OFLOG_REPORTS + OFLOG_EARLIER + 2);
-    size_t n = 0;
     if (kept == NULL) return NULL;
     /* The end of the earlier log is kept as it is; reports inside it are not copied twice. */
     size_t from = len > OFLOG_EARLIER ? len - OFLOG_EARLIER : 0;
     while (from > 0 && from < len && text[from - 1] != '\n') from++;
+    /* Each kept report's place in text, oldest first. */
+    size_t at_of[OFLOG_MAX_KEPT], size_of[OFLOG_MAX_KEPT];
+    int count = 0;
+    size_t total = 0;
     for (size_t at = 0; at < from; at++) {
         if (!oflog_report_start(text, len, at)) continue;
         size_t size = oflog_report_at(text, len, at);
         if (size == 0 || size > OFLOG_REPORTS) continue;
         /* A report can be in the file twice: kept by an earlier save, and in the log it came from. */
         bool seen = false;
-        for (size_t k = 0; k + size <= n && !seen; k++) seen = memcmp(kept + k, text + at, size) == 0;
+        for (int k = 0; k < count && !seen; k++)
+            seen = size_of[k] == size && memcmp(text + at_of[k], text + at, size) == 0;
         if (seen) continue;
-        if (n + size > OFLOG_REPORTS) { /* drop the oldest half to make room */
-            size_t drop = n / 2;
-            while (drop > 0 && drop < n && kept[drop - 1] != '\n') drop++;
-            memmove(kept, kept + drop, n - drop);
-            n -= drop;
-            if (n + size > OFLOG_REPORTS) n = 0;
+        /* Make room by dropping the oldest reports, whole. */
+        while (count > 0 && (total + size > OFLOG_REPORTS || count == OFLOG_MAX_KEPT)) {
+            total -= size_of[0];
+            memmove(at_of, at_of + 1, sizeof(at_of[0]) * (size_t) (count - 1));
+            memmove(size_of, size_of + 1, sizeof(size_of[0]) * (size_t) (count - 1));
+            count--;
         }
-        memcpy(kept + n, text + at, size);
-        n += size;
+        at_of[count] = at;
+        size_of[count++] = size;
+        total += size;
+        at += size - 1;
+    }
+    size_t n = 0;
+    for (int k = 0; k < count; k++) {
+        memcpy(kept + n, text + at_of[k], size_of[k]);
+        n += size_of[k];
         if (kept[n - 1] != '\n') kept[n++] = '\n';
     }
     if (n > 0) kept[n++] = '\n';
@@ -265,18 +278,49 @@ bool of_log_save(const of_log_file_t *file) {
         if (old != NULL) fclose(old);
     }
 
+    /* Fit the slot (the OS refuses writes past it, which would lose this
+     * run's end): this run's log comes first, then as much of the earlier
+     * part's end as still fits. */
+    static const char cut[] = "(the start of this run's log no longer fitted and was dropped)\n";
+    size_t fixed = strlen(file->file_line) + strlen(file->run_line) + (sizeof(cut) - 1) + 1 /* NUL */;
+    if (fixed >= file->slot_bytes) return false;
+    size_t room = file->slot_bytes - fixed;
+    const char *history = oflog_history;
+    size_t history_len = oflog_len;
+    bool history_cut = oflog_cut;
+    if (history_len > room) {
+        history += history_len - room;
+        history_len = room;
+        while (history_len > 0 && history[-1] != '\n') {
+            history++;
+            history_len--;
+        }
+        history_cut = true;
+    }
+    room -= history_len;
+    const char *before = earlier;
+    size_t before_len = earlier != NULL ? earlier_len : 0;
+    if (before_len > 0 && before_len + 2 > room) { /* + its closing newline and blank line */
+        size_t keep = room > 2 ? room - 2 : 0;
+        before += before_len - keep;
+        before_len = keep;
+        while (before_len > 0 && before[-1] != '\n') {
+            before++;
+            before_len--;
+        }
+    }
+
     FILE *out = fopen(file->path, "wb");
     if (out == NULL) return false;
-    static const char cut[] = "(the start of this run's log no longer fitted and was dropped)\n";
     bool ok = fputs(file->file_line, out) >= 0;
-    if (earlier != NULL && earlier_len > 0) {
-        ok = ok && fwrite(earlier, 1, earlier_len, out) == earlier_len;
-        if (earlier[earlier_len - 1] != '\n') ok = ok && fputc('\n', out) != EOF;
+    if (before_len > 0) {
+        ok = ok && fwrite(before, 1, before_len, out) == before_len;
+        if (before[before_len - 1] != '\n') ok = ok && fputc('\n', out) != EOF;
         ok = ok && fputs("\n", out) >= 0;
     }
     ok = ok && fputs(file->run_line, out) >= 0;
-    if (oflog_cut) ok = ok && fputs(cut, out) >= 0;
-    ok = ok && fwrite(oflog_history, 1, oflog_len, out) == oflog_len;
+    if (history_cut) ok = ok && fputs(cut, out) >= 0;
+    ok = ok && fwrite(history, 1, history_len, out) == history_len;
     /* Text ends here; whatever the slot held past it is cut off for a reader that stops at the NUL. */
     ok = ok && fputc('\0', out) != EOF;
     return fclose(out) == 0 && ok;

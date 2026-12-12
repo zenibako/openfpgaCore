@@ -327,7 +327,14 @@ int of_qr_paginate(const char *text, size_t len, int width, int height, size_t *
             /* End on a line break if that keeps at least half the page. */
             size_t cut = best;
             while (cut > best / 2 && text[at + cut - 1] != '\n') cut--;
-            if (cut > best / 2) best = cut;
+            /* A shorter text can compress worse: keep the cut only if it still fits. */
+            if (cut > best / 2 && cut < best) {
+                if (ofqr_encode(&probe, "PQ1:", OFQR_PAGE_PREFIX_MAX, NULL, text + at, cut, NULL, version,
+                                &no_memory))
+                    best = cut;
+                else if (no_memory)
+                    return 0;
+            }
         }
         at += best;
         starts[++pages] = at;

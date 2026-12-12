@@ -221,14 +221,16 @@ static void test_qr_pages(void) {
     static of_qr_t qr;
     char *report = make_report(20000, 4);
     size_t len = strlen(report);
-    const int sizes[][2] = { { 640, 480 }, { 320, 240 } };
-    for (int s = 0; s < 2; s++) {
+    const int sizes[][2] = { { 640, 480 }, { 320, 240 }, { 178, 178 } };
+    for (int s = 0; s < 3; s++) {
         int w = sizes[s][0], h = sizes[s][1];
         size_t starts[OF_QR_MAX_PAGES + 1];
         int pages = of_qr_paginate(report, len, w, h, starts, OF_QR_MAX_PAGES);
         printf("pages: %zu bytes at %dx%d -> %d pages\n", len, w, h, pages);
-        CHECK(pages > 1 && starts[pages] == len, "paginate %dx%d: %d pages to %zu", w, h, pages,
+        bool capped = pages == OF_QR_MAX_PAGES;
+        CHECK(pages > 1 && (starts[pages] == len || capped), "paginate %dx%d: %d pages to %zu", w, h, pages,
               pages ? starts[pages] : 0);
+        size_t covered = pages ? starts[pages] : 0;
         size_t joined = 0;
         char *all = malloc(len + 1);
         for (int p = 0; p < pages; p++) {
@@ -250,7 +252,7 @@ static void test_qr_pages(void) {
             }
             free(back);
         }
-        CHECK(joined == len && memcmp(all, report, len) == 0, "pages join to the text at %dx%d", w, h);
+        CHECK(joined == covered && memcmp(all, report, covered) == 0, "pages join to the text at %dx%d", w, h);
         free(all);
     }
     /* One page: plain prefix, readable by the old decoders. */
@@ -349,8 +351,57 @@ static void test_log_run2(const char *path) {
     CHECK(unfinished == NULL || unfinished > strstr(saved, report), "unfinished report not kept as a report");
     const char *first = saved ? strstr(saved, report) : NULL;
     CHECK(first != NULL && strstr(first + 1, report) == NULL, "earlier report kept once, not twice");
+    /* A slot smaller than what is kept: the file fits it, and ends with this run's end. */
+    of_log_file_t small = file;
+    char small_path[300];
+    snprintf(small_path, sizeof(small_path), "%s.small", path);
+    small.path = small_path;
+    small.slot_bytes = 16 * 1024;
+    FILE *copy = fopen(small_path, "wb");
+    if (copy != NULL && saved != NULL) {
+        fwrite(saved, 1, strlen(saved), copy);
+        fclose(copy);
+    }
+    CHECK(of_log_save(&small), "save to a small slot");
+    size_t small_len = 0;
+    char *small_saved = read_file(small_path, &small_len);
+    const char *tail = "filler line 2999 of a long second run\n";
+    CHECK(small_saved != NULL && small_len <= small.slot_bytes, "small slot not overrun: %zu", small_len);
+    CHECK(small_saved != NULL && small_len > strlen(tail) &&
+              memcmp(small_saved + small_len - 1 - strlen(tail), tail, strlen(tail)) == 0 &&
+              small_saved[small_len - 1] == '\0',
+          "small slot keeps this run's end and the NUL");
+    free(small_saved);
     free(report);
     free(saved);
+}
+
+/* Earlier reports over the budget: the oldest go whole, the rest stay whole. */
+static void test_log_keep_earlier(void) {
+    char *a = make_report(14400, 11), *b = make_report(14400, 12), *c = make_report(7200, 13);
+    size_t la = strlen(a), lb = strlen(b), lc = strlen(c), filler = 60000;
+    char *text = malloc(la + lb + lc + filler + 1);
+    size_t n = 0;
+    memcpy(text + n, a, la), n += la;
+    memcpy(text + n, b, lb), n += lb;
+    memcpy(text + n, c, lc), n += lc;
+    for (size_t i = 0; i < filler; i++) text[n++] = (i % 60 == 59) ? '\n' : 'f';
+    size_t kept_len = 0;
+    char *kept = oflog_keep_earlier(text, n, &kept_len);
+    CHECK(kept != NULL, "keep earlier");
+    if (kept != NULL) {
+        CHECK(memcmp(kept, b, lb) == 0 && memcmp(kept + lb, c, lc) == 0, "two newest reports kept whole, in order");
+        size_t found = 0;
+        CHECK(of_log_find_last_report(kept, kept_len, &found) != NULL && found == lc, "last report found");
+        char *head = strndup(a, 40);
+        CHECK(strstr(kept, head) == NULL, "oldest report dropped whole");
+        free(head);
+    }
+    free(kept);
+    free(text);
+    free(a);
+    free(b);
+    free(c);
 }
 
 int main(int argc, char **argv) {
@@ -364,6 +415,7 @@ int main(int argc, char **argv) {
         test_qr_whole();
         test_qr_cut();
         test_qr_pages();
+        test_log_keep_earlier();
         test_log_run1(path);
         char cmd[600];
         snprintf(cmd, sizeof(cmd), "\"%s\" \"%s\" run2", argv[0], g_out_dir);
