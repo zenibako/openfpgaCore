@@ -118,6 +118,7 @@ void of_log_write(const char *text, size_t len) {
     if (len >= OF_LOG_HISTORY_BYTES / 2) { /* keep only its end */
         text += len - OF_LOG_HISTORY_BYTES / 2;
         len = OF_LOG_HISTORY_BYTES / 2;
+        oflog_cut = true;
     }
     if (oflog_len + len > OF_LOG_HISTORY_BYTES) {
         /* Drop the older half, from the start of a line. */

@@ -319,6 +319,19 @@ static void test_log_run2(const char *path) {
     of_log_file_t file = g_file_template;
     file.path = path;
     of_log_puts("second run boot\n");
+    {
+        /* One write of half the history or more keeps its end, and counts as a cut. */
+        size_t big_len = OF_LOG_HISTORY_BYTES / 2 + 100;
+        char *big = malloc(big_len);
+        memset(big, 'x', big_len);
+        big[big_len - 1] = '\n';
+        of_log_write(big, big_len);
+        bool big_cut;
+        size_t kept;
+        of_log_text(&kept, &big_cut);
+        CHECK(big_cut && kept == strlen("second run boot\n") + OF_LOG_HISTORY_BYTES / 2, "oversized write cut");
+        free(big);
+    }
     for (int i = 0; i < 3000; i++) of_log_printf("filler line %d of a long second run\n", i);
     bool cut;
     size_t len;
