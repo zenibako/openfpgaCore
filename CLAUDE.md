@@ -242,6 +242,8 @@ Build success = elaboration-clean; each prints a `=== Results: N passed, M faile
 explicitly. Host-side MiSTer FAT tests: `make -C src/firmware/os/targets/mister/test/pc`
 then `./build/fat_tests build/test.vhd build/s0.vhd build/s1.vhd build/s2.vhd` (5612).
 `bridge-rx` fails at HEAD and is **not** a regression signal.
+SDK log/QR helpers (`of_deflate.h`, `of_qr.h`, `of_log.h`): `make -C src/firmware/api/test`
+(host cc + zlib; also reads the drawn codes back with zxing-cpp when installed).
 
 ## Notes for agents
 
