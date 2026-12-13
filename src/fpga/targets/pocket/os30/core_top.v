@@ -3170,10 +3170,15 @@ assign video_hs = vidout_hs;
 `endif
     axi_sdram_arbiter #(
 `ifdef OS30_TRIAL_BURSTS
+`ifdef OS30_CPU_FAIR4
         // A coalesced write can hold the bus for eight GPU beats. Bound
         // CPU waits to four competing grants when the command ring is
         // backed up. The short-ring path still allows at most one.
+        // Opt-in: with it the optimized os30 missed 95 MHz setup by
+        // 0.24-0.37 ns (seeds 14 and 11); the 1.0 image (seed 11, -0.043 ns)
+        // keeps the default threshold of eight.
         .CPU_FAIR_THRESHOLD(4),
+`endif
         // Preserve the physical write-completion path. Each byte enable
         // travels with its beat, including holes in dirty cache lines.
         .GPU_WQ_MASKED_MERGE(1), .GPU_WQ_WHOLE_BURST(1),

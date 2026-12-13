@@ -39,6 +39,9 @@ DEFS += INCLUDE_CLK95
 # Seed 59 is a timing reference only. With MIF 341436a3 and QPROCS=4,
 # setup slack is -0.282 ns and hold slack is +0.009 ns. Do not ship.
 #   make build VARIANT=os20 OS20_OPTIMIZED=1
+# The 1.0 Pocket image adds the cached mixer: seed 8
+# (seeds/os20-optimized-audio.seed), setup -0.051 ns, hold +0.014 ns.
+#   make build VARIANT=os20 OS20_OPTIMIZED=1 AUDIO_BANK=1 QPROCS=4
 ifeq ($(OS20_OPTIMIZED),1)
 DEFS += POCKET_GUARD_FIRST_FETCH POCKET_LCD_PHASE POCKET_TEX_TIMING
 # Accumulate masked writes into complete SDRAM bursts, retaining late B.

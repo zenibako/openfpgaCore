@@ -111,7 +111,12 @@ DEFS += INCLUDE_CLK95
 # Seed 12 is a timing reference only. With MIF 341436a3 and QPROCS=4,
 # setup slack is -0.280 ns and hold slack is +0.017 ns. Do not ship.
 #   make build VARIANT=os25 OS25_OPTIMIZED=1
+# The optimized profile also takes the fitter-only physical synthesis in
+# pocket-speed.qsf. The 1.0 Pocket image adds the cached mixer: seed 14
+# (seeds/os25-optimized-audio.seed), setup +0.115 ns, hold +0.025 ns.
+#   make build VARIANT=os25 OS25_OPTIMIZED=1 AUDIO_BANK=1 QPROCS=4
 ifeq ($(OS25_OPTIMIZED),1)
+PROFILE_QSF ?= variants/pocket-speed.qsf
 DEFS += POCKET_GUARD_FIRST_FETCH POCKET_LCD_PHASE POCKET_TEX_TIMING
 # Allow a second masked burst to queue while the first drains.
 DEFS += INCLUDE_GPU_WQ16 POCKET_GPU_DRAIN_AT_6
