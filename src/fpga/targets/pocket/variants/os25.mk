@@ -106,3 +106,16 @@ DEFS := INCLUDE_ANALOGIZER INCLUDE_HW_MIXER INCLUDE_TRANSLUC \
 # the 24 that closes (next: seed 16 -0.022 ns, seed 5 -0.078 ns; mean
 # -0.40 ns, 2 fail hold), so re-sweep whenever os25 logic changes.
 DEFS += INCLUDE_CLK95
+
+# Opt-in 95 MHz profile. Keep the release CPU, seed and output intact.
+# Seed 12 is a timing reference only. With MIF 341436a3 and QPROCS=4,
+# setup slack is -0.280 ns and hold slack is +0.017 ns. Do not ship.
+#   make build VARIANT=os25 OS25_OPTIMIZED=1
+ifeq ($(OS25_OPTIMIZED),1)
+DEFS += POCKET_GUARD_FIRST_FETCH POCKET_LCD_PHASE POCKET_TEX_TIMING
+# Allow a second masked burst to queue while the first drains.
+DEFS += INCLUDE_GPU_WQ16 POCKET_GPU_DRAIN_AT_6
+CPU_TIMING_PATCH := $(VEXII_DIR)/../os25-timing.patch
+TIMING_CPU_IN_SHA := 96f23aa411026595a9d97174bb26ae61a744c3c720c6cb556048fce44d594922
+TIMING_CPU_OUT_SHA := 8ebb9faf1c0cf73a8f6154f7a317142a91fcd4cca3b77d7b18d61214245c8ad1
+endif

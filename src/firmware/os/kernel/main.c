@@ -881,6 +881,9 @@ void os_relaunch(void) {
      * does not stop voices, release sample allocations, or close file handles
      * itself, so doing so here prevents leaked voices/allocs/FILs. */
     of_mixer_stop_all();
+    /* The new instance gets a fresh services table. Only a successful
+     * preload may grant trust for its samples. Keep the reservation intact. */
+    of_mixer_set_bank_samples(NULL, 0);
     of_mixer_free_samples();
     of_file_relaunch_reset();
 

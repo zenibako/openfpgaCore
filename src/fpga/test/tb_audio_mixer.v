@@ -36,13 +36,22 @@ module tb_audio_mixer (
     /* MMIO write port — same shape as audio_mixer's expected inputs */
     input  wire        voice_wr,
     output wire        voice_wr_ready,
+    input  wire        hold_mixer,
+    input  wire        stall_address,
     input  wire        stall_sdram,
+    input  wire        fail_fill,
     input  wire [15:0] sdram_latency,
     input  wire        mister_output_enable,
     input  wire        mister_clk_is90,
     output wire [15:0] mister_audio_l,
     output wire [15:0] mister_audio_r,
     output wire        read_pending,
+    output wire        read_valid,
+    output wire        read_issued,
+    output wire [31:0] read_address,
+    output wire [7:0]  read_length,
+    output wire [4:0]  read_voice,
+    output wire [5:0]  mixer_state,
     input  wire [3:0]  voice_field,
     input  wire [4:0]  voice_sel,
     input  wire [4:0]  voice_sel_rd,
@@ -85,9 +94,7 @@ module tb_audio_mixer (
     wire        m_rlast;
     wire        m_rready;
 
-    /* Tiny SDRAM stub.  It supports the audio mixer's single-beat reads
-     * and ARLEN=1 two-beat bursts so interpolation tests can run through
-     * both mono even/odd sample positions. */
+    /* The stub supports ordinary tap reads and 8-word cache fills. */
     /* verilator public_module */
     reg [31:0] sdram_mem [0:1023] /*verilator public_flat_rw*/;
 
@@ -96,11 +103,19 @@ module tb_audio_mixer (
     reg [9:0]  rd_addr;
     reg [7:0]  rd_remaining;
     reg [15:0] rd_delay;
-    assign m_arready = !rd_pending;
+    assign m_arready = !rd_pending && !stall_address;
     assign m_rvalid  = rd_pending && !stall_sdram && (rd_delay == 0);
     assign read_pending = rd_pending;
-    assign m_rdata   = rd_data;
-    assign m_rresp   = 2'b00;
+    assign read_valid = m_arvalid;
+    assign read_issued = m_arvalid && m_arready;
+    assign read_address = m_araddr;
+    assign read_length = m_arlen;
+    assign read_voice = dut.cur_voice;
+    assign mixer_state = dut.state;
+    // Corrupt word 4 of an 8-word fill. A direct retry must see clean PCM.
+    wire inject_error = fail_fill && rd_remaining == 8'd3;
+    assign m_rdata   = inject_error ? ~rd_data : rd_data;
+    assign m_rresp   = inject_error ? 2'b10 : 2'b00;
     assign m_rlast   = (rd_remaining == 8'd0);
 
     integer si;
@@ -126,7 +141,7 @@ module tb_audio_mixer (
             if (rd_delay != 0)
                 rd_delay <= rd_delay - 16'd1;
             if (m_arvalid && m_arready) begin
-                /* Word-aligned address; treat lower bits as a 1 KB ring */
+                /* Word-aligned address; treat lower bits as a 4 KiB ring */
                 rd_addr      <= m_araddr[11:2];
                 rd_data      <= sdram_mem[m_araddr[11:2]];
                 rd_remaining <= m_arlen;
@@ -156,7 +171,7 @@ module tb_audio_mixer (
     audio_mixer dut (
         .clk                (clk),
         .reset_n            (reset_n),
-        .mixer_enable       (1'b1),
+        .mixer_enable       (!hold_mixer),
         .voice_wr           (voice_wr),
         .voice_wr_ready     (voice_wr_ready),
         .voice_field        (voice_field),

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the production mixer HAL with interrupt and MMIO boundary mocks."""
+"""Exercise the production mixer, bank preload and stream HAL with host mocks."""
 import argparse
 import json
 import os
@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=ROOT / "src/firmware/os/hal/mixer.c")
+    parser.add_argument("--target", choices=("pocket", "mister"), default="mister")
     parser.add_argument("--output", type=Path, default=ROOT / "build/review-mister-report/mixer-checks")
     args = parser.parse_args()
     output = args.output.resolve()
@@ -36,17 +37,33 @@ def main():
     generated = output / "mixer_host.c"
     generated.write_text(source)
     binary = output / "mixer-test"
-    command = [os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
-               "-O2", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-no-pie",
-               "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
-               '-DMIXER_SOURCE="' + str(generated) + '"']
-    command += ["-I" + str(ROOT / path) for path in (
-        "tools/tests", "src/firmware/os/hal", "src/firmware/os/targets/mister", "src/firmware/api")]
-    command += [str(ROOT / "tools/tests/test_mixer_ownership.c"), "-o", str(binary)]
-    subprocess.run(command, check=True)
+    stream = output / "stream-test"
+    hal = str(ROOT / "src/firmware/os/hal")
+    common = [os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
+              "-O2", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-no-pie",
+              "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+              "-I" + str(ROOT / "src/firmware/os/targets" / args.target),
+              "-I" + str(ROOT / "src/firmware/api")]
+    subprocess.run(common + ['-DMIXER_SOURCE="' + str(generated) + '"',
+                             "-I" + str(ROOT / "tools/tests"), "-I" + hal,
+                             "-I" + str(ROOT / "src/firmware/os/kernel"),
+                             str(ROOT / "tools/tests/test_mixer_ownership.c"),
+                             str(ROOT / "src/firmware/os/kernel/bank_preload.c"),
+                             "-o", str(binary)], check=True)
+    # regs.h contains RV32 pointer conversions in helpers unused on the host.
+    subprocess.run(common + ["-isystem", hal, str(ROOT / "tools/tests/test_audio_stream.c"),
+                             "-o", str(stream)], check=True)
+    programs = {"stream": stream}
+    for case, flags in (("immutable-api", []), ("immutable-pc", ["-DOF_PC"])):
+        programs[case] = output / case
+        subprocess.run(common + flags + [str(ROOT / "tools/tests/test_mixer_immutable_api.c"),
+                                         "-o", str(programs[case])], check=True)
     results = []
-    for case in ("alloc", "grouped", "lag", "groups", "retrigger", "retrigger-stolen", "invalid", "ended", "play-stop", "retrigger-stop", "boundaries"):
-        run = subprocess.run([str(binary), case], capture_output=True, text=True,
+    for case in ("alloc", "grouped", "lag", "groups", "group-writes", "retrigger",
+                 "retrigger-stolen", "invalid", "ended", "play-stop", "retrigger-stop",
+                 "boundaries", "bank", "bank-invalid", "loop-stolen", "immutable", *programs):
+        command = [str(programs[case])] if case in programs else [str(binary), case]
+        run = subprocess.run(command, capture_output=True, text=True,
                              env=dict(os.environ, UBSAN_OPTIONS="halt_on_error=1"), timeout=30)
         (output / (case + ".log")).write_text(run.stdout + run.stderr)
         results.append(dict(test=case, passed=run.returncode == 0, returncode=run.returncode))

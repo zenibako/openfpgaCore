@@ -381,6 +381,10 @@ wire analog_ce_pix, analog_ce_half;
 // too.  Constant 0 = "pixel enable never fires", which the pruned scanout
 // ignores entirely.
 assign {analog_ce_half, analog_ce_pix} = 2'b00;
+`elsif POCKET_LCD_PHASE
+// Divide the first valid LCD strobe by two below. A free-running divider
+// can put every analog read on top of an LCD read, or miss line_start.
+assign analog_ce_half = 1'b0; // unused
 `else
 frac_cen #(.W(2)) pixel_cen
 (
@@ -3189,6 +3193,32 @@ assign video_hs = vidout_hs;
     // construction, and STA verifies it now that the mesochronous mp1 outputs
     // share one clock group (see core_constraints.sdc).
     reg         fbps_vid90_prev = 1'b0;
+`ifdef POCKET_LCD_PHASE
+    // With the 2:1 PLL, the previous sample is low at each mid-pixel
+    // edge and high at the coincident edge. Arm after the first video
+    // increment. Sample reset between video edges to avoid a hold path.
+    reg lcd_run_mid = 1'b0, lcd_run = 1'b0;
+    always @(negedge clk_core_49152)
+        lcd_run_mid <= reset_n_vid;
+    always @(posedge clk_core_49152)
+        lcd_run <= lcd_run_mid;
+    wire lcd_pixel_ce = lcd_run && !fbps_vid90_prev;
+`ifdef INCLUDE_ANALOGIZER
+    // 780 LCD pixels per line. Start on x=1 while line_start is high
+    // and issue every other LCD pixel. Analog reads follow on a free slot.
+    // Prime the analog row walker on its first clock out of reset,
+    // before it can request a row from its reset address.
+    reg analog_started = 1'b0, analog_odd = 1'b0;
+    always @(posedge clk_core_49152)
+        analog_started <= reset_n_analog;
+    always @(posedge clk_core_49152)
+        if (!lcd_run)
+            analog_odd <= 1'b0;
+        else if (lcd_pixel_ce)
+            analog_odd <= ~analog_odd;
+    assign analog_ce_pix = !analog_started || (lcd_pixel_ce && !analog_odd);
+`endif
+`endif
     reg  [23:0] fb_pixel_safe = 24'h0;
     always @(posedge clk_core_49152) begin
         fbps_vid90_prev <= clk_vid_90deg;
@@ -3233,7 +3263,13 @@ assign video_hs = vidout_hs;
         // two source columns missing, at 320x240 and 320x200 alike.
         .LCD_H_READ_LEAD(10'd2)
     ) scanout (
+`ifdef POCKET_GUARD_FIRST_FETCH
+        .lcd_before_first_fetch(early_vblank_safe_vid),
+`endif
         .fetch_diag(scanout_fetch_diag),
+`ifdef POCKET_LCD_PHASE
+        .lcd_pixel_ce(lcd_pixel_ce),
+`endif
         .clk_video(clk_vid),
         .reset_n(reset_n_vid),
         .x_count(x_count),
@@ -3308,7 +3344,9 @@ assign video_hs = vidout_hs;
         .pal_busy(cpu_pal_busy)
     );
 
+`ifndef POCKET_GUARD_FIRST_FETCH
     assign early_vblank_safe_vid = (y_count < crt_v_active_start);
+`endif
 
 always @(posedge clk_vid or negedge reset_n_vid) begin
 
@@ -3726,8 +3764,8 @@ gpu_core #(
     // Gather adjacent masked framebuffer words before requesting SDRAM.
     // Keep these independently selectable from the triangle/depth features.
     .GPU_WRITE_COMBINE_FAST_FLUSH(`ifdef INCLUDE_GPU_WRITE_BURSTS 1 `else 0 `endif),
-    .GPU_WRITE_GATHER(`ifdef INCLUDE_GPU_WRITE_BURSTS 1 `else 0 `endif),
-    .GPU_MASKED_WRITE_BURSTS(`ifdef INCLUDE_GPU_WRITE_BURSTS 1 `else 0 `endif),
+    .GPU_WRITE_GATHER(`ifdef INCLUDE_GPU_WRITE_BURSTS 1 `elsif INCLUDE_GPU_MASKED_GATHER 1 `else 0 `endif),
+    .GPU_MASKED_WRITE_BURSTS(`ifdef INCLUDE_GPU_WRITE_BURSTS 1 `elsif INCLUDE_GPU_MASKED_GATHER 1 `else 0 `endif),
     // Numeric tuning (not feature gates).  The z read window is 4 on the
     // triangle-heavy variants and degenerates to 1 on OS25 (single-word z fill,
     // sweeps the window logic).  Keyed off INCLUDE_Z_BURST (NOT INCLUDE_TEX_MEM)

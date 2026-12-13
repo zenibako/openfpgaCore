@@ -203,9 +203,11 @@ MIXER_SRCS = \
 	../targets/mister/mister_audio_output.v
 
 MIXER_CPP = tb_audio_mixer_main.cpp
+MIXER_HEADERS = tb_audio_mixer_bank.h
 MIXER_TOP = tb_audio_mixer
 MIXER_DIR = obj_dir_audio_mixer
 MIXER_MISTER_DIR = obj_dir_audio_mixer_mister
+MIXER_BANK_DIRS = $(MIXER_DIR)_bank_common $(MIXER_DIR)_bank_os30
 MIXER_FLAGS = -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-CASEINCOMPLETE -Wno-SYNCASYNCNET -Wno-UNOPTFLAT
 
 # AXI skid buffer (full-throughput valid/ready register slice primitive)
@@ -698,6 +700,35 @@ obj_dir_gpu_tex_cache_pocket/Vgpu_tex_cache: $(COMMON_DIR)/gpu_tex_cache.v tb_gp
 	$(VERILATOR) $(VERILATOR_FLAGS_NOTRACE) --top-module gpu_tex_cache \
 		-GSET_BITS=10 -CFLAGS "-DCACHE_SET_BITS=10" --Mdir obj_dir_gpu_tex_cache_pocket $^
 
+.PHONY: cpu-forwarding-os20-optimized cpu-forwarding-os25-optimized gpu-tex-cache-pocket-optimized
+cpu-forwarding-os20-optimized cpu-forwarding-os25-optimized: cpu-forwarding-%-optimized:
+	$(MAKE) --no-print-directory -C $(TARGET_DIR) cpu VARIANT=$* \
+		$(if $(filter os20,$*),OS20_OPTIMIZED=1,OS25_OPTIMIZED=1) JOB=$*-forwarding-test
+	python3 check_$*_timing.py $(VERILATOR) \
+		../vendor/vexriscv/VexiiRiscv/VexiiRiscv_$*.v \
+		$(TARGET_DIR)/bld/$*-forwarding-test/VexiiRiscv_$*_timing.v
+
+gpu-tex-cache-pocket-optimized:
+	python3 check_pocket_tex_timing.py
+
+.PHONY: cpu-forwarding-os30-optimized
+cpu-forwarding-os30-optimized:
+	$(MAKE) --no-print-directory -C $(TARGET_DIR) cpu VARIANT=os30 OS30_OPTIMIZED=1 JOB=os30-forwarding-test
+	python3 check_os30_forwarding.py $(VERILATOR) \
+		../vendor/vexriscv/VexiiRiscv/VexiiRiscv_os30_c1a.v \
+		$(TARGET_DIR)/bld/os30-forwarding-test/VexiiRiscv_os30_c1at.v
+
+# The Pocket os30 profile selects its own cache and port-B skid control.
+OS30_TEX_DIR = obj_dir_gpu_tex_cache_os30_optimized
+.PHONY: gpu-tex-cache-os30-optimized
+gpu-tex-cache-os30-optimized: $(OS30_TEX_DIR)/Vgpu_tex_cache
+	./$<
+
+$(OS30_TEX_DIR)/Vgpu_tex_cache: $(COMMON_DIR)/os30/gpu_tex_cache.v tb_gpu_tex_cache_main.cpp Makefile $(TARGET_DIR)/variants/os30.mk
+	$(VERILATOR) $(VERILATOR_FLAGS_NOTRACE) --top-module gpu_tex_cache \
+		$(addprefix +define+,$(OS30_OPTIMIZED_DEFS)) -GSET_BITS=10 -CFLAGS "-DCACHE_SET_BITS=10" \
+		--Mdir $(OS30_TEX_DIR) $(filter %.v %.cpp,$^)
+
 gpu-tex-cache-mister: obj_dir_gpu_tex_cache_mister/Vgpu_tex_cache
 	./obj_dir_gpu_tex_cache_mister/Vgpu_tex_cache
 
@@ -777,6 +808,36 @@ SCANOUT_CPP = tb_scanout_main.cpp
 SCANOUT_TOP = tb_scanout
 SCANOUT_DIR = obj_dir_scanout
 SCANOUT_LEAN_DIR = obj_dir_scanout_lean
+
+OS30_SWAP_DIR = obj_dir_os30_swap
+OS30_SWAP_SRCS = tb_os30_swap.v tb_os30_swap_main.cpp altsyncram_stub.v \
+	$(COMMON_DIR)/os30/axi_periph_slave.v $(COMMON_DIR)/video_CRT_scanout_indexed_BRAM.v $(COMMON_DIR)/sync_fifo.v
+# LCD swaps with the Analogizer-capable OS20/OS25 scanout and peripheral.
+POCKET_SWAP_DIR = obj_dir_swap_
+POCKET_SWAP_SRCS = tb_os30_swap.v tb_os30_swap_main.cpp altsyncram_stub.v \
+	$(COMMON_DIR)/axi_periph_slave.v $(COMMON_DIR)/video_CRT_scanout_indexed_BRAM.v \
+	$(COMMON_DIR)/sync_fifo.v $(TARGET_DIR)/snac_shifter.v $(TARGET_DIR)/third_party/analogizer/analogizer_psx.sv
+pocket_swap_defs = $(shell MAKEFLAGS= MFLAGS= $(MAKE) --no-print-directory -s \
+	-C $(TARGET_DIR) print-defs VARIANT=$* $(if $(filter os20,$*),OS20_OPTIMIZED=1,OS25_OPTIMIZED=1))
+.PHONY: scanout-pocket-phase
+scanout-pocket-phase:
+	python3 check_pocket_lcd_phase.py --verilator $(VERILATOR) --sweep
+
+.PHONY: scanout-os20-optimized scanout-os25-optimized
+scanout-os20-optimized scanout-os25-optimized: scanout-%-optimized: $(POCKET_SWAP_DIR)%/Vtb_os30_swap
+	$<
+
+$(POCKET_SWAP_DIR)%/Vtb_os30_swap: $(POCKET_SWAP_SRCS) Makefile $(TARGET_DIR)/variants/%.mk
+	$(VERILATOR) $(VERILATOR_FLAGS_NOTRACE) -Wno-PINMISSING --top-module tb_os30_swap --Mdir $(@D) \
+		-I$(TARGET_DIR) -I$(COMMON_DIR) $(addprefix +define+,$(pocket_swap_defs)) $(POCKET_SWAP_SRCS)
+
+.PHONY: scanout-os30-optimized
+scanout-os30-optimized: $(OS30_SWAP_DIR)/Vtb_os30_swap
+	./$<
+
+$(OS30_SWAP_DIR)/Vtb_os30_swap: $(OS30_SWAP_SRCS) Makefile $(TARGET_DIR)/variants/os30.mk
+	$(VERILATOR) $(VERILATOR_FLAGS_NOTRACE) -Wno-PINMISSING --top-module tb_os30_swap --Mdir $(OS30_SWAP_DIR) \
+		-I$(TARGET_DIR) -I$(COMMON_DIR) $(addprefix +define+,$(OS30_OPTIMIZED_DEFS)) $(OS30_SWAP_SRCS)
 
 scanout: $(SCANOUT_DIR)/V$(SCANOUT_TOP)
 	@printf "\n=== Scanout analog-timing test ===\n"
@@ -934,6 +995,55 @@ $(GPU_GPUDEMO_DIR)/V$(GPU_TOP): $(GPU_SRCS) $(GPU_GPUDEMO_CPP)
 # mismatch.  Run `make gpu-acceptance` standalone; intentionally not
 # part of `make all` until first green run is captured.
 GPU_ACCEPT_CPP = tb_gpu_acceptance_main.cpp
+
+# Exact Pocket GPU profiles. Supply the live variant defines to Verilator as
+# well as the gpu_core parameters selected by targets/pocket/core_top.v.
+GPU_POCKET_PROFILE_DIR ?= obj_dir_gpu_pocket
+GPU_POCKET_PROFILE_ARGS ?=
+GPU_POCKET_PROFILES := os20-stock os20-optimized os25-stock os25-optimized
+GPU_POCKET_COMMON = -GINCLUDE_PARAM_TRI=0 -GINCLUDE_VERT_TRI=0 -GINCLUDE_PARAM_TRI_RECS=0 \
+    -GINCLUDE_TEX_MEM=0 -GINCLUDE_DIRECT_COLOR=0 -GINCLUDE_XFORM_RGB=0 \
+    -GINCLUDE_CLIP_TRI=0 -GINCLUDE_VTX_CACHE=0 -GINCLUDE_GPU_LIGHT=0 \
+    -GINCLUDE_GPU_XFORM_MAC=0 -GINCLUDE_PALETTE=1 -GINCLUDE_PARAM_SPAN_LIST=1 \
+    -GINCLUDE_COMBINE=0 -GGPU_Z_READ_WINDOW=1 -GGPU_CB_READ_WINDOW=4 \
+    -GGPU_EW_PARALLEL_DIVS=0 -GGPU_WRITE_COMBINE=1
+GPU_POCKET_os20 = -GINCLUDE_COMPACT_SPAN=0 -GINCLUDE_COLUMN_LIST=0 \
+    -GINCLUDE_PERSPECTIVE=0 -GINCLUDE_DEPTH=0 -GINCLUDE_PARAM_SPAN_Q29=0 \
+    -GGPU_SPAN_EARLY_HANDOFF=0 -GGPU_SPAN_PREP=0 -GINCLUDE_CPU_RING=0 \
+    -GINCLUDE_COMMAND_DMA=1 -GGPU_TEX_CMAP_SET_BITS=0 -GGPU_TEX_CMAP_REL_TAG=0 \
+    -GGPU_TEX_CACHE_SET_BITS=10 -GGPU_TEX_CACHE_LINE_BITS=4
+GPU_POCKET_os25 = -GINCLUDE_COMPACT_SPAN=1 -GINCLUDE_COLUMN_LIST=1 \
+    -GINCLUDE_PERSPECTIVE=1 -GINCLUDE_DEPTH=1 -GINCLUDE_PARAM_SPAN_Q29=1 \
+    -GGPU_SPAN_EARLY_HANDOFF=1 -GGPU_SPAN_PREP=1 -GINCLUDE_CPU_RING=1 \
+    -GINCLUDE_COMMAND_DMA=0 -GGPU_TEX_CMAP_SET_BITS=8 -GGPU_TEX_CMAP_REL_TAG=1 \
+    -GGPU_TEX_CACHE_SET_BITS=8 -GGPU_TEX_CACHE_LINE_BITS=6
+# The lean test gate checks that compact spans and column lists drain.
+# Long affine spans, including translucency, remain enabled on os20.
+GPU_POCKET_TEST_os20 = -DGPU_TEST_OS30_LEAN -DGPU_TEST_NO_PERSPECTIVE \
+    -DGPU_TEST_NO_DEPTH -DGPU_TEST_NO_PARAM_SPAN_Q29
+GPU_POCKET_TEST_os25 = -DGPU_TEST_NO_COMMAND_DMA
+gpu_pocket_variant = $(firstword $(subst -, ,$(1)))
+gpu_pocket_defs = $(shell MAKEFLAGS= MFLAGS= $(MAKE) --no-print-directory -s -C $(TARGET_DIR) print-defs \
+    VARIANT=$(call gpu_pocket_variant,$(1)) OS20_OPTIMIZED=$(if $(filter os20-optimized,$(1)),1,0) \
+    OS25_OPTIMIZED=$(if $(filter os25-optimized,$(1)),1,0))
+gpu_pocket_bursts = $(if $(filter INCLUDE_GPU_WRITE_BURSTS INCLUDE_GPU_MASKED_GATHER,$(1)),1,0)
+gpu_pocket_flags = $(if $(filter INCLUDE_CLK95,$(1)),,$(error Missing Pocket profile defines)) \
+    $(addprefix -D,$(1)) -GGPU_WRITE_COMBINE_FAST_FLUSH=$(if $(filter INCLUDE_GPU_WRITE_BURSTS,$(1)),1,0) \
+    -GGPU_WRITE_GATHER=$(call gpu_pocket_bursts,$(1)) -GGPU_MASKED_WRITE_BURSTS=$(call gpu_pocket_bursts,$(1))
+
+.PHONY: $(addprefix gpu-acceptance-,$(GPU_POCKET_PROFILES)) $(addprefix gpu-perf-,$(GPU_POCKET_PROFILES))
+$(addprefix gpu-acceptance-,$(GPU_POCKET_PROFILES)): gpu-acceptance-%: $(GPU_POCKET_PROFILE_DIR)/%/V$(GPU_TOP)
+	$< $(GPU_POCKET_PROFILE_ARGS)
+$(addprefix gpu-perf-,$(GPU_POCKET_PROFILES)): gpu-perf-%: $(GPU_POCKET_PROFILE_DIR)/%/V$(GPU_TOP)
+	GPU_PERF_REPORT=1 $< $(GPU_POCKET_PROFILE_ARGS)
+
+$(GPU_POCKET_PROFILE_DIR)/%/V$(GPU_TOP): $(GPU_SRCS) $(GPU_ACCEPT_CPP) Makefile \
+        $(TARGET_DIR)/Makefile $(TARGET_DIR)/variants/os20.mk $(TARGET_DIR)/variants/os25.mk
+	@mkdir -p $(@D)
+	$(VERILATOR) $(VERILATOR_FLAGS) --top-module $(GPU_TOP) --Mdir $(@D) -I$(COMMON_DIR) \
+	    -CFLAGS "-DGPU_TEST_NO_PARAM_TRI -DGPU_TEST_NO_VERT_TRI -DGPU_TEST_TRANSLUC $(GPU_POCKET_TEST_$(call gpu_pocket_variant,$*))" \
+	    $(GPU_POCKET_COMMON) $(GPU_POCKET_$(call gpu_pocket_variant,$*)) \
+	    $(call gpu_pocket_flags,$(call gpu_pocket_defs,$*)) $(GPU_SRCS) $(GPU_ACCEPT_CPP)
 GPU_ACCEPT_DIR = obj_dir_gpu_acceptance
 GPU_ACCEPT_SINGLE_DIR = obj_dir_gpu_acceptance_single
 GPU_ACCEPT_OS30_DIR = obj_dir_gpu_acceptance_os30
@@ -1157,13 +1267,13 @@ OS30_CORE_SRCS = tb_gpu.v altsyncram_stub.v $(COMMON_DIR)/os30/gpu_core.v \
 	$(COMMON_DIR)/os30/gpu_tex_cache.v $(COMMON_DIR)/os30/gpu_color_depth_cache.sv
 os30_z_window = $(if $(filter INCLUDE_Z_WINDOW16,$(1)),16,$(if $(filter INCLUDE_Z_WINDOW8,$(1)),8,$(if $(filter INCLUDE_Z_BURST,$(1)),4,1)))
 os30_cb_window = $(if $(filter INCLUDE_CB_WINDOW1,$(1)),1,$(if $(filter INCLUDE_CB_WINDOW2,$(1)),2,4))
-# $(call os30_core_flags,<variant defs>)
+# $(call os30_core_flags,<variant defs>[,<combiner enable>])
 os30_core_flags = +define+GPU_TB_OS30_CORE -I$(TARGET_DIR) \
 	-CFLAGS "-std=c++17 -O2 -DGPU_TEST_OS30_LEAN -DGPU_TEST_TRUECOLOR -DGPU_TEST_NO_PALETTE -DGPU_TEST_NO_PARAM_TRI -DGPU_TEST_NO_PARAM_SPAN_Q29 -DGPU_TEST_XFORM $(if $(filter EXCLUDE_GPU_XFORM_MAC,$(1)),-DGPU_TEST_NO_MAC) -DGPU_TEST_NO_CLIP_TRI" \
 	-GINCLUDE_COMPACT_SPAN=0 -GINCLUDE_COLUMN_LIST=0 -GGPU_EW_PARALLEL_DIVS=0 \
 	-GINCLUDE_PARAM_TRI=0 -GINCLUDE_VERT_TRI=1 -GINCLUDE_PARAM_TRI_RECS=0 \
 	-GGPU_Z_READ_WINDOW=$(call os30_z_window,$(1)) -GGPU_CB_READ_WINDOW=$(call os30_cb_window,$(1)) \
-	-GINCLUDE_DIRECT_COLOR=1 -GINCLUDE_COMBINE=1 \
+	-GINCLUDE_DIRECT_COLOR=1 -GINCLUDE_COMBINE=$(or $(2),1) \
 	-GINCLUDE_XFORM_RGB=1 -GINCLUDE_CLIP_TRI=0 -GINCLUDE_VTX_CACHE=1 \
 	-GINCLUDE_GPU_XFORM_MAC=$(if $(filter EXCLUDE_GPU_XFORM_MAC,$(1)),0,1) -GINCLUDE_GPU_LIGHT=0 -GINCLUDE_PALETTE=0 \
 	-GINCLUDE_PARAM_SPAN_Q29=0 -GGPU_WRITE_COMBINE=0
@@ -1190,6 +1300,41 @@ $(GPU_ACCEPT_OS30C_DIR)/V$(GPU_TOP): $(OS30_CORE_SRCS) $(GPU_ACCEPT_CPP)
 $(GPU_ACCEPT_OS30HL_DIR)/V$(GPU_TOP): $(OS30_CORE_SRCS) $(GPU_ACCEPT_CPP)
 	$(VERILATOR) $(VERILATOR_FLAGS) $(call os30_core_flags,$(OS30_HL_VARIANT_DEFS)) $(addprefix +define+,$(OS30_HL_VARIANT_DEFS)) \
 		--top-module $(GPU_TOP) --Mdir $(GPU_ACCEPT_OS30HL_DIR) -I$(COMMON_DIR) \
+		$(OS30_CORE_SRCS) $(GPU_ACCEPT_CPP)
+
+# The Half-Life suite's 0x4B draws drain without painting. Exercise the
+# two-word destination window with 0x4E draws on the actual CPU ring.
+GPU_BLEND_OS30_DIR = obj_dir_gpu_blend_os30_optimized
+OS30_OPTIMIZED_DEFS = $(shell $(MAKE) --no-print-directory -s -C $(TARGET_DIR) print-defs VARIANT=os30 OS30_OPTIMIZED=1)
+.PHONY: gpu-blend-os30-optimized
+gpu-blend-os30-optimized: $(GPU_BLEND_OS30_DIR)/V$(GPU_TOP)
+	./$< +os30_blend
+	./$< +os30_blend +gpu_rd_latency=13 +gpu_rd_beat_gap=2 +gpu_wr_latency=15
+
+# The CPU-ring bench disables span lists. Only the first group of the
+# Half-Life exclusions (0x4B and texture mirror) applies to this build.
+.PHONY: gpu-acceptance-os30-optimized
+gpu-acceptance-os30-optimized: $(GPU_BLEND_OS30_DIR)/V$(GPU_TOP) gpu-blend-os30-optimized
+	@set -e; export LC_ALL=C; dir=$(GPU_BLEND_OS30_DIR); \
+	awk '/^#/ {if (seen) exit; next} NF {print; seen=1}' halflife_expected_failures.list | sort > "$$dir/expected.txt"; \
+	for schedule in normal delayed; do \
+	    set --; \
+	    if [ "$$schedule" = delayed ]; then set -- +gpu_rd_latency=13 +gpu_rd_beat_gap=2 +gpu_wr_latency=15; fi; \
+	    log="$$dir/$$schedule.log"; status=0; \
+	    ./$< "$$@" > "$$log" 2>&1 || status=$$?; \
+	    if [ "$$status" -gt 1 ] || grep -qi 'timeout' "$$log"; then tail -20 "$$log"; exit 1; fi; \
+	    grep '^=== Acceptance Results:' "$$log"; \
+	    sed -n 's/^  FAIL \([^ :]*\).*/\1/p' "$$log" | sort | diff "$$dir/expected.txt" -; \
+	    echo "os30 optimized ($$schedule) matched the expected exclusions."; \
+	done
+
+$(GPU_BLEND_OS30_DIR)/V$(GPU_TOP): $(OS30_CORE_SRCS) $(GPU_ACCEPT_CPP) gpu_os30_blend.h gpu_geometry.h \
+		Makefile $(TARGET_DIR)/variants/os30.mk $(wildcard $(TARGET_DIR)/pocket_*.vh)
+	$(if $(filter 2,$(call os30_cb_window,$(OS30_OPTIMIZED_DEFS))),,$(error Expected the optimized two-word blend window))
+	$(VERILATOR) $(VERILATOR_FLAGS) $(call os30_core_flags,$(OS30_OPTIMIZED_DEFS),0) $(addprefix +define+,$(OS30_OPTIMIZED_DEFS)) \
+		-GINCLUDE_CPU_RING=1 -GINCLUDE_COMMAND_DMA=0 -GINCLUDE_PARAM_SPAN_LIST=0 \
+		-CFLAGS "-DGPU_TEST_NO_COMMAND_DMA -DGPU_TEST_NO_PARAM_SPAN_LIST -DGPU_TEST_GEOMETRY" \
+		--top-module $(GPU_TOP) --Mdir $(GPU_BLEND_OS30_DIR) -I$(COMMON_DIR) \
 		$(OS30_CORE_SRCS) $(GPU_ACCEPT_CPP)
 
 # MiSTer GPU configuration: emu.sv's feature parameters, 32 KB texture cache,
@@ -1607,7 +1752,7 @@ audio-mixer: $(MIXER_DIR)/V$(MIXER_TOP)
 	@printf "\n=== Audio mixer (audio_mixer.v v3) ===\n"
 	./$(MIXER_DIR)/V$(MIXER_TOP)
 
-$(MIXER_DIR)/V$(MIXER_TOP): $(MIXER_SRCS) $(MIXER_CPP)
+$(MIXER_DIR)/V$(MIXER_TOP): $(MIXER_SRCS) $(MIXER_CPP) $(MIXER_HEADERS)
 	$(VERILATOR) $(VERILATOR_FLAGS) $(MIXER_FLAGS) \
 		--top-module $(MIXER_TOP) --Mdir $(MIXER_DIR) \
 		-I$(COMMON_DIR) \
@@ -1617,12 +1762,29 @@ $(MIXER_DIR)/V$(MIXER_TOP): $(MIXER_SRCS) $(MIXER_CPP)
 audio-mixer-mister: $(MIXER_MISTER_DIR)/V$(MIXER_TOP)
 	./$(MIXER_MISTER_DIR)/V$(MIXER_TOP)
 
-$(MIXER_MISTER_DIR)/V$(MIXER_TOP): $(MIXER_SRCS) $(MIXER_CPP)
+$(MIXER_MISTER_DIR)/V$(MIXER_TOP): $(MIXER_SRCS) $(MIXER_CPP) $(MIXER_HEADERS)
 	$(VERILATOR) $(VERILATOR_FLAGS) $(MIXER_FLAGS) \
 		+define+INCLUDE_NONSTREAM_BYPASS \
 		--top-module $(MIXER_TOP) --Mdir $(MIXER_MISTER_DIR) \
 		-I$(COMMON_DIR) \
 		$(MIXER_SRCS) $(MIXER_CPP)
+
+# Compare samples in playback order. Cycle counts differ when a read hits.
+.PHONY: audio-mixer-bank
+audio-mixer-bank: $(MIXER_DIR)/V$(MIXER_TOP) $(addsuffix /V$(MIXER_TOP),$(MIXER_BANK_DIRS))
+	./$< --bank-reference $(MIXER_DIR)/bank.trace
+	@set -e; for variant in $(MIXER_BANK_DIRS); do \
+		echo "Checking $$variant against the stock mixer"; \
+		./$$variant/V$(MIXER_TOP) --bank-check $(MIXER_DIR)/bank.trace; \
+	done
+
+$(MIXER_DIR)_bank_%/V$(MIXER_TOP): $(MIXER_SRCS) $(MIXER_CPP) $(MIXER_HEADERS) \
+		$(COMMON_DIR)/os30/audio_mixer.v $(TARGET_DIR)/os30_audio_mixer_compact.vh
+	$(VERILATOR) $(VERILATOR_FLAGS_NOTRACE) $(MIXER_FLAGS) \
+		--top-module $(MIXER_TOP) --Mdir $(@D) \
+		-I$(COMMON_DIR) -I$(TARGET_DIR) +define+INCLUDE_AUDIO_MIXER_BANK \
+		$(COMMON_DIR)/$(if $(filter os30,$*),os30/)audio_mixer.v \
+		$(filter-out $(COMMON_DIR)/audio_mixer.v,$(MIXER_SRCS)) $(MIXER_CPP)
 
 # --- AXI skid buffer (register slice primitive) ---
 skid: $(SKID_DIR)/V$(SKID_TOP)
@@ -1821,9 +1983,10 @@ $(SYSTEM_SDRAM_2T_DIR)/V$(SYSTEM_TOP): $(SYSTEM_SDRAM_SRCS) $(VEXII_MISTER) $(SY
 clean:
 	rm -rf $(SDRAM_DIR) $(SDRAM_SERIAL_DIR) $(SDRAM_NATIVE2_DIR) $(SRAM_DIR) $(GPU_DIR) $(GPU_FLOOR_DIR) \
 	       $(GPU_GPUDEMO_DIR) $(GPU_ACCEPT_DIR) $(GPU_ACCEPT_SINGLE_DIR) \
-	       $(GPU_ACCEPT_OS30_DIR) $(GPU_ACCEPT_ZRAW_DIR) $(SCANOUT_LEAN_DIR) \
+	       $(GPU_ACCEPT_OS30_DIR) $(GPU_BLEND_OS30_DIR) $(OS30_SWAP_DIR) $(OS30_TEX_DIR) \
+	       $(GPU_ACCEPT_ZRAW_DIR) $(SCANOUT_LEAN_DIR) \
 	       $(AXI_PERIPH_DIR) obj_dir_axi_periph_affine obj_dir_axi_periph_triangles \
-	       $(AUDIO_DIR) $(MIXER_DIR) $(MIXER_MISTER_DIR) $(SYSTEM_DIR) \
+	       $(AUDIO_DIR) $(MIXER_DIR) $(MIXER_MISTER_DIR) $(MIXER_BANK_DIRS) $(SYSTEM_DIR) \
 	       $(ARBITER_DIR) \
 	       obj_dir_gpu obj_dir_gpu_floor obj_dir_gpu_gpudemo \
 	       obj_dir_gpu_acceptance \

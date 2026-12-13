@@ -26,7 +26,7 @@
 #include "../hal/mixer.h"
 #include "../hal/cache.h"
 #include "../hal/file.h"
-#include "../hal/regs.h"
+#include "../hal/platform.h"
 #include "../hal/terminal.h"
 
 /* Declared in targets/<target>/file.c; not in hal/file.h because size
@@ -185,11 +185,9 @@ int bank_preload(void) {
      * bank_lpf_biquad comment).  ~10 cycles/sample × N samples; for a
      * typical 3 MB SF2 (~1.5 M samples) that's ~150 ms at 100 MHz —
      * one-time boot cost, paid before the first note plays. */
-    if (hdr->sample_data_size > 0) {
-        int16_t *blob = (int16_t *)((uint8_t *)buf + hdr->sample_data_offset);
-        uint32_t blob_samples = hdr->sample_data_size / sizeof(int16_t);
-        bank_lpf_biquad(blob, blob_samples);
-    }
+    int16_t *blob = (int16_t *)((uint8_t *)buf + hdr->sample_data_offset);
+    uint32_t blob_bytes = hdr->sample_data_size;
+    bank_lpf_biquad(blob, blob_bytes / sizeof(int16_t));
 
     /* Range-based cbo.flush (writeback + invalidate) of just the bank
      * buffer.  The old of_cache_flush() relied on conflict-eviction over
@@ -203,6 +201,13 @@ int bank_preload(void) {
      * samples are what reaches DRAM. */
     of_cache_flush_range(buf, (uint32_t)sz);
     of_cache_invalidate_icache();
+
+    /* A fence alone does not drain pending d_axi writebacks. Refill each
+     * flushed 64-byte line through the cached alias once, before allowing
+     * notes to skip their own flush. The reservation is page aligned. */
+    for (uint32_t i = 0; i < (uint32_t)sz; i += 64)
+        (void)((const volatile uint8_t *)buf)[i];
+    of_mixer_set_bank_samples(blob, blob_bytes);
 
     g_bank_base = buf;
     g_bank_size = (uint32_t)sz;

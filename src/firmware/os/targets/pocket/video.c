@@ -306,6 +306,7 @@ void of_video_console_reveal(void) {
 
 static volatile uint32_t timing_vblank_count;
 static volatile uint32_t timing_present_count;
+static volatile int timing_present_before_irq;
 static volatile uint32_t timing_last_presented_idx;
 static volatile uint64_t timing_last_vblank_cycles;
 static volatile uint64_t timing_last_present_cycles;
@@ -791,9 +792,12 @@ static void vrr_update_on_vblank(int presented) {
         return;
     }
 
-    if (presented) {
-        vrr_note_presented();
-    } else if (vrr_repeat_phase < 0xFFFFFFFFu) {
+    /* Recording the presentation already reset the cadence. A later swap
+     * may even have supplied its own target before this IRQ ran. */
+    if (presented)
+        return;
+
+    if (vrr_repeat_phase < 0xFFFFFFFFu) {
         vrr_repeat_phase++;
         if (vrr_repeat_phase >= vrr_repeats_per_frame)
             vrr_recovery_fast = 1;
@@ -811,13 +815,8 @@ void of_video_set_refresh_vtotal(uint32_t v_total) {
                                          : vrr_interval_v_total());
 }
 
-/* swap_kicked: set when we KNOW fb_swap_pending was at 1 at some point
- * since buf_ready was set.  Without it, sync_swap_state's "buf_ready
- * set + pending=0" check is ambiguous in the GPU-triggered path —
- * the kernel sets buf_ready BEFORE the GPU's CMD_FLIP has actually
- * pulsed gpu_swap_req, so pending=0 might just mean "GPU hasn't fired
- * yet", not "swap completed".  Forcing sync to first observe pending=1
- * disambiguates. */
+/* An empty slot only proves retirement after observing a pending request,
+ * issuing a CPU kick or seeing the GPU's flip fence. */
 static int swap_kicked = 0;
 
 static uint32_t buf_ready_serial;
@@ -839,29 +838,38 @@ static inline uint64_t cycles_to_us(uint64_t cycles) {
     return cycles / (CPU_FREQ_HZ / 1000000u);
 }
 
-static void mark_buffer_ready(int idx) {
+/* Publish the index and serial together with the CPU kick, if needed.
+ * Otherwise the GPU fence has already confirmed the swap request. */
+static void mark_buffer_ready(int idx, int cpu_kick) {
+    uint32_t irq = video_irq_save_local();
+    if (cpu_kick)
+        FB_SWAP_CTRL = ((uint32_t)(idx & 0x3) << 1) | 1u;
+    swap_kicked = 1;
     buf_ready = idx;
     buf_ready_serial++;
     if (buf_ready_serial == counted_ready_serial)
         buf_ready_serial++;
+    video_irq_restore_local(irq);
 }
 
-static uint64_t present_timestamp_cycles(void) {
-    if (VSYNC_IRQ_PENDING)
-        return read_cycles();
-    return timing_last_vblank_cycles ? timing_last_vblank_cycles : read_cycles();
-}
-
+/* Called with interrupts masked by sync_swap_state(). */
 static void timing_record_present_if_needed(int idx) {
-    uint32_t irq = video_irq_save_local();
     if (buf_ready_serial != counted_ready_serial) {
         timing_present_count++;
         timing_last_presented_idx = (uint32_t)idx;
-        timing_last_present_cycles = present_timestamp_cycles();
+        /* A poll can beat a delayed VSYNC handler. Credit that IRQ once.
+         * A late swap consumed in early blanking *after* IRQ service belongs
+         * to the current refresh and must not credit the next one. */
+        if (VSYNC_IRQ_PENDING) {
+            timing_present_before_irq = 1;
+            timing_last_present_cycles = read_cycles();
+        } else {
+            timing_last_present_cycles = timing_last_vblank_cycles
+                                       ? timing_last_vblank_cycles : read_cycles();
+        }
         counted_ready_serial = buf_ready_serial;
         vrr_note_presented();
     }
-    video_irq_restore_local(irq);
 }
 
 static void video_wait_pending_swap_for_mode_change(void) {
@@ -897,9 +905,7 @@ static void video_force_present_clean_buffer(void) {
     int idx = pick_free_buffer();
     of_cache_clean_range((void *)fb_addr[idx], vid_frame_bytes);
     vrr_update_on_swap();
-    FB_SWAP_CTRL = ((uint32_t)idx << 1) | 1u;
-    swap_kicked = 1;
-    mark_buffer_ready(idx);
+    mark_buffer_ready(idx, 1);
     of_video_wait_flip();
     video_reset_buffer_roles();
 }
@@ -1017,24 +1023,22 @@ void of_video_set_color_mode(int mode) {
  * CMD_FLIP can set fb_swap_pending again before the kernel samples the
  * low interval. */
 static void sync_swap_state(void) {
+    /* A poll and the IRQ must not retire the same snapshot independently. */
+    uint32_t irq = video_irq_save_local();
     uint32_t hw_state = FB_SWAP_CTRL;
     int hw_pending = hw_state & 1;
     int hw_display = (int)((hw_state >> 1) & 0x3);
     if ((unsigned)hw_display < 3)
         buf_display = hw_display;
     if (hw_pending) swap_kicked = 1;
-    if (buf_ready >= 0 && !hw_pending &&
-        (buf_ready == buf_display || swap_kicked)) {
+    if (buf_ready >= 0 &&
+        (buf_ready == hw_display || (swap_kicked && !hw_pending))) {
         timing_record_present_if_needed(buf_ready);
-    }
-    if (buf_ready == buf_display) {
-        buf_ready = -1;
-        swap_kicked = 0;
-    } else if (buf_ready >= 0 && swap_kicked && !hw_pending) {
         buf_display = buf_ready;
         buf_ready = -1;
         swap_kicked = 0;
     }
+    video_irq_restore_local(irq);
 }
 
 static int pick_free_buffer(void) {
@@ -1079,6 +1083,7 @@ void of_video_init(void) {
     video_reset_buffer_roles();
     timing_vblank_count = 0;
     timing_present_count = 0;
+    timing_present_before_irq = 0;
     timing_last_presented_idx = 0;
     timing_last_vblank_cycles = 0;
     timing_last_present_cycles = 0;
@@ -1173,20 +1178,12 @@ uint8_t *of_video_flip(void) {
     /* Flush dirty FB lines to SDRAM so the scanout DMA sees them. */
     of_cache_clean_range((void *)fb_addr[buf_draw], vid_frame_bytes);
 
-    /* Queue draw buffer for display at next vsync.
-     * Write format: bits[2:1] = buffer index, bit[0] = trigger */
+    /* Queue draw buffer for display at next vsync. */
     vrr_update_on_swap();
 #ifdef OF_DEBUG_WALL_REVEAL
     dbg_flip_req_count++;
 #endif
-    FB_SWAP_CTRL = (buf_draw << 1) | 1;
-    /* Kernel-driven kick — fb_swap_pending is high NOW (sysreg write
-     * is committed by the time this returns), so sync_swap_state's
-     * positive-observation requirement is already satisfied. */
-    swap_kicked = 1;
-
-    int old_draw = buf_draw;
-    mark_buffer_ready(old_draw);
+    mark_buffer_ready(buf_draw, 1);
     buf_draw = pick_free_buffer();
     return (uint8_t *)fb_addr[buf_draw];
 }
@@ -1261,17 +1258,9 @@ int of_video_acquire_next(int just_flipped_idx, uint32_t fence_token) {
     sync_swap_state();
 
     vrr_update_on_swap();
-    if (!fence_ok) {
-        /* Fallback for a wedged/missing CMD_FLIP: queue the same buffer
-         * through the CPU path so the app degrades instead of freezing.
-         * Normal successful CMD_FLIP must not write FB_SWAP_CTRL again;
-         * re-kicking the same idx can miss the current vsync and insert
-         * an avoidable extra frame of latency. */
-        FB_SWAP_CTRL = ((uint32_t)(just_flipped_idx & 0x3) << 1) | 1;
-    }
-
-    mark_buffer_ready(just_flipped_idx);
-    swap_kicked = 1;
+    /* Only a wedged CMD_FLIP needs the CPU fallback. Re-kicking a retired
+     * flip can miss the current vsync and add a frame of latency. */
+    mark_buffer_ready(just_flipped_idx, !fence_ok);
     sync_swap_state();
     buf_draw = pick_free_buffer();
     return buf_draw;
@@ -1294,7 +1283,9 @@ void of_video_vsync_irq_service(void) {
     timing_vblank_count++;
     timing_last_vblank_cycles = read_cycles();
     sync_swap_state();
-    vrr_update_on_vblank(timing_present_count != present_count_before);
+    int presented = timing_present_before_irq || timing_present_count != present_count_before;
+    timing_present_before_irq = 0;
+    vrr_update_on_vblank(presented);
 
 #ifdef OF_DEBUG_STALL_REVEAL
     /* DEBUG INSTRUMENT (never defined by a shipping variant).
@@ -1315,7 +1306,7 @@ void of_video_vsync_irq_service(void) {
     {
         static uint32_t stall_vblanks;
         static int      stall_revealed;
-        if (timing_present_count != present_count_before) {
+        if (presented) {
             stall_vblanks = 0;
         } else if (!stall_revealed && ++stall_vblanks >= 120u) {
             stall_revealed    = 1;

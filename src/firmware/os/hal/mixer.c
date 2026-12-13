@@ -54,11 +54,12 @@ extern void of_term_printf(const char *fmt, ...);
  * only mirror per-voice volume + pan to recompute the (CPU-side)
  * pan-weighted vol_target whenever the app changes either one. */
 static uint32_t active_shadow;                    /* bit i = voice i active */
-static uint8_t  ctrl_shadow[MIXER_MAX_VOICES];    /* {loop[2], stereo[1], active[0]} */
+static uint8_t  ctrl_shadow[MIXER_MAX_VOICES];    /* Includes immutable hint across loop updates. */
 static int8_t   priority_shadow[MIXER_MAX_VOICES];
 static uint8_t  vol_shadow[MIXER_MAX_VOICES];     /* per-voice 0..255 (pre-pan) */
 static uint8_t  pan_shadow[MIXER_MAX_VOICES];     /* 0=L, 128=C, 255=R */
 static uint8_t  group_shadow[MIXER_MAX_VOICES];   /* mirror of HW packed reg */
+static uint32_t packed_groups[2];                 /* voices 0..15, 16..31 */
 /* Per-slot reuse counter folded into the high bits of the opaque 64-bit
  * handle.  32 bits is ample (a slot would have to be reused 4 billion times
  * before wrapping) and halves the shadow's footprint vs the old 64-bit width
@@ -87,7 +88,7 @@ static uint32_t ended_legacy_latch;
 static uint32_t ended_queue_overflows;
 
 static inline int voice_in_range(int voice);
-static void write_voice_group_packed(void);
+static void set_voice_group_locked(int voice, int group);
 
 static inline uint32_t mixer_irq_save_local(void)
 {
@@ -300,6 +301,20 @@ static uint32_t audio_reserved_base;
 static uint32_t audio_reserve_floor = OF_TARGET_AUDIO_RESERVE_FLOOR;
 static uint32_t audio_stream_base;
 static int audio_memory_initialized;
+static uint32_t bank_samples_base, bank_samples_end;
+
+/* Only the boot loader knows when the final filtered PCM has reached SDRAM.
+ * This trust survives app calls to of_mixer_init(), like the reservation. */
+void of_mixer_set_bank_samples(const void *samples, uint32_t bytes)
+{
+    uintptr_t base = (uintptr_t)samples;
+    bank_samples_base = bank_samples_end = 0;
+    if (!bytes || ((base | bytes) & 1u) || base < audio_reserved_base ||
+        base >= audio_stream_base || bytes > audio_stream_base - base)
+        return;
+    bank_samples_base = (uint32_t)base;
+    bank_samples_end = (uint32_t)base + bytes;
+}
 
 void of_mixer_memory_init(void)
 {
@@ -435,6 +450,7 @@ void of_mixer_init(int max_voices, int output_rate)
     (void)max_voices;
     (void)output_rate;
     of_mixer_memory_init();
+    uint32_t irq = mixer_irq_save_local();
 
     /* Deactivate every voice and clear pending IRQ bits. */
     for (int i = 0; i < MIXER_MAX_VOICES; i++) {
@@ -458,6 +474,7 @@ void of_mixer_init(int max_voices, int output_rate)
     MIX_GROUP_VOL(1)     = 0xFF;
     MIX_GROUP_VOL(2)     = 0xFF;
     MIX_GROUP_VOL(3)     = 0xFF;
+    packed_groups[0] = packed_groups[1] = 0;
     MIX_VOICE_GROUP_LO   = 0;
     MIX_VOICE_GROUP_HI   = 0;
     active_shadow  = 0;
@@ -469,6 +486,7 @@ void of_mixer_init(int max_voices, int output_rate)
     MIX_IRQ_CLEAR  = 0xFFFFFFFFu;
     MIX_CTRL       = MIX_CTRL_ENABLE;
     mixer_initialized = 1;
+    mixer_irq_restore_local(irq);
 }
 
 static int alloc_voice(int priority)
@@ -528,12 +546,43 @@ static int alloc_voice_grouped(int priority, int group)
     return victim;
 }
 
+/* Immutable app data must stay below all top-down audio reservations.
+ * In particular, the stream producer may overwrite any part of its ring.
+ * Pass the absolute SDRAM address after mixer_sdram_addr range validation. */
+static int app_pcm_range(uint32_t addr, uint32_t bytes)
+{
+    return addr < audio_reserved_base && bytes <= audio_reserved_base - addr;
+}
+
+const uint8_t *of_mixer_publish_immutable_pcm(const uint8_t *pcm_s16,
+                                               uint32_t sample_count)
+{
+    uint32_t addr, bytes;
+    int needs_flush;
+    if (!sample_count || !sample_byte_count(sample_count, sizeof(int16_t), &bytes) ||
+        !mixer_sdram_addr(pcm_s16, bytes, &addr, &needs_flush) || !needs_flush)
+        return pcm_s16;
+    of_mixer_memory_init(); /* A game may decode effects before mixer_init. */
+    if (!app_pcm_range(addr, bytes))
+        return pcm_s16;
+
+    /* As in bank_preload, drain outstanding d_axi writebacks by refilling
+     * each line via its cached alias. Touch only bytes inside the sample,
+     * even if it shares either end of a line with another allocation. */
+    of_cache_flush_range((void *)pcm_s16, bytes);
+    for (uintptr_t p = addr; p < addr + bytes; p = (p | 63u) + 1u)
+        (void)*(const volatile uint8_t *)p;
+    return (const uint8_t *)(uintptr_t)(addr - OF_TARGET_SDRAM_BASE +
+                                       OF_TARGET_SDRAM_UNCACHED_BASE);
+}
+
 /* Validate and publish sample data before claiming a slot. Cache writeback
  * can take much longer than the register writes; leave the caller's IRQ
- * state unchanged so main-thread SFX preparation does not block MIDI ticks. */
-static int prepare_voice_play(const void *pcm, uint32_t sample_count,
-                              uint32_t sample_rate, uint32_t *sdram_addr,
-                              uint32_t *rate)
+ * state unchanged so main-thread SFX preparation does not block MIDI ticks.
+ * Return the initial active, mono, non-looping CTRL word, or 0 on failure. */
+static uint8_t prepare_voice_play(const void *pcm, uint32_t sample_count,
+                                  uint32_t sample_rate, uint32_t *sdram_addr,
+                                  uint32_t *rate)
 {
     uint32_t sample_bytes;
     int needs_flush;
@@ -543,6 +592,11 @@ static int prepare_voice_play(const void *pcm, uint32_t sample_count,
         return 0;
 
     *rate = ((uint64_t)sample_rate << 16) / MIXER_OUTPUT_RATE;
+    /* mixer_sdram_addr validated the full interval and normalized both
+     * aliases. Neither group membership nor an uncached pointer implies
+     * immutability. Metadata and even partial overlaps take the usual path. */
+    if (*sdram_addr >= bank_samples_base && *sdram_addr + sample_bytes <= bank_samples_end)
+        return (*sdram_addr & 3u) ? 1u : (1u | MIX_VOICE_CTRL_IMMUTABLE);
     /* The mixer bypasses L1. Flush, rather than clean, is required by this
      * CPU configuration for dirty sample data to reach SDRAM reliably. */
     if (needs_flush)
@@ -554,7 +608,7 @@ static int prepare_voice_play(const void *pcm, uint32_t sample_count,
  * Sample validation, rate calculation and cache writeback are already done. */
 static of_mixer_handle_t program_voice_play_locked(int voice, uint32_t sdram_addr,
                                                    uint32_t sample_count,
-                                                   uint32_t rate,
+                                                   uint32_t rate, uint8_t ctrl,
                                                    int priority, int volume)
 {
     of_mixer_handle_t handle = mixer_make_handle_locked(voice);
@@ -579,7 +633,7 @@ static of_mixer_handle_t program_voice_play_locked(int voice, uint32_t sdram_add
     vol_target_shadow[voice] = VOL_TARGET_UNKNOWN;
     apply_vol_pan(voice);
 
-    write_ctrl(voice, 1u);   /* active | mono | no-loop */
+    write_ctrl(voice, ctrl);
     return handle;
 }
 
@@ -588,8 +642,10 @@ static of_mixer_handle_t play_internal_h(const void *pcm, uint32_t sample_count,
                                          int volume, int fmt16)
 {
     uint32_t sdram_addr, rate;
-    if (!fmt16 || !prepare_voice_play(pcm, sample_count, sample_rate,
-                                      &sdram_addr, &rate))
+    if (!fmt16)
+        return OF_MIXER_HANDLE_INVALID;
+    uint8_t ctrl = prepare_voice_play(pcm, sample_count, sample_rate, &sdram_addr, &rate);
+    if (!ctrl)
         return OF_MIXER_HANDLE_INVALID;
 
     uint32_t irq = mixer_irq_save_local();
@@ -598,10 +654,9 @@ static of_mixer_handle_t play_internal_h(const void *pcm, uint32_t sample_count,
     of_mixer_handle_t handle = OF_MIXER_HANDLE_INVALID;
     if (voice >= 0) {
         /* Reset both software and hardware group state on legacy reuse. */
-        group_shadow[voice] = (uint8_t)OF_MIXER_GROUP_SFX;
-        write_voice_group_packed();
+        set_voice_group_locked(voice, OF_MIXER_GROUP_SFX);
         handle = program_voice_play_locked(voice, sdram_addr, sample_count,
-                                             rate, priority, volume);
+                                           rate, ctrl, priority, volume);
     }
     mixer_irq_restore_local(irq);
     return handle;
@@ -640,16 +695,20 @@ int of_mixer_alloc_for_group(int group, const uint8_t *pcm_s16,
     return handle == OF_MIXER_HANDLE_INVALID ? -1 : (int)(handle & 0xFFu);
 }
 
-of_mixer_handle_t of_mixer_alloc_for_group_h(int group,
-                                             const uint8_t *pcm_s16,
-                                             uint32_t sample_count,
-                                             uint32_t sample_rate,
-                                             int priority,
-                                             int volume)
+static of_mixer_handle_t alloc_grouped_h(int group, const uint8_t *pcm_s16,
+                                         uint32_t sample_count, uint32_t sample_rate,
+                                         int priority, int volume, int immutable)
 {
     uint32_t sdram_addr, rate;
-    if (!prepare_voice_play(pcm_s16, sample_count, sample_rate, &sdram_addr, &rate))
+    uint8_t ctrl = prepare_voice_play(pcm_s16, sample_count, sample_rate, &sdram_addr, &rate);
+    if (!ctrl)
         return OF_MIXER_HANDLE_INVALID;
+    /* A grant belongs only to this binding. An ordinary retrigger, stop
+     * or steal rewrites CTRL, invalidating the old line even on reuse of
+     * the same SDRAM address. No persistent app pointer table is needed. */
+    if (immutable && !(sdram_addr & 3u) &&
+        app_pcm_range(sdram_addr, sample_count * sizeof(int16_t)))
+        ctrl |= MIX_VOICE_CTRL_IMMUTABLE;
     if (group < 0 || group >= MIXER_NUM_GROUPS) group = OF_MIXER_GROUP_SFX;
 
     uint32_t irq = mixer_irq_save_local();
@@ -657,13 +716,26 @@ of_mixer_handle_t of_mixer_alloc_for_group_h(int group,
     int voice = alloc_voice_grouped(priority, group);
     of_mixer_handle_t handle = OF_MIXER_HANDLE_INVALID;
     if (voice >= 0) {
-        group_shadow[voice] = (uint8_t)group;
-        write_voice_group_packed();
+        set_voice_group_locked(voice, group);
         handle = program_voice_play_locked(voice, sdram_addr, sample_count,
-                                             rate, priority, volume);
+                                           rate, ctrl, priority, volume);
     }
     mixer_irq_restore_local(irq);
     return handle;
+}
+
+of_mixer_handle_t of_mixer_alloc_for_group_h(int group, const uint8_t *pcm_s16,
+                                             uint32_t sample_count, uint32_t sample_rate,
+                                             int priority, int volume)
+{
+    return alloc_grouped_h(group, pcm_s16, sample_count, sample_rate, priority, volume, 0);
+}
+
+of_mixer_handle_t of_mixer_alloc_immutable_for_group_h(int group, const uint8_t *pcm_s16,
+                                                       uint32_t sample_count, uint32_t sample_rate,
+                                                       int priority, int volume)
+{
+    return alloc_grouped_h(group, pcm_s16, sample_count, sample_rate, priority, volume, 1);
 }
 
 /* Read the group tag for a voice slot.  Used by the SW MIDI engine's
@@ -716,8 +788,10 @@ static of_mixer_handle_t retrigger_voice_h(int voice, const uint8_t *pcm_s16,
                                            of_mixer_handle_t handle)
 {
     uint32_t sdram_addr, rate;
-    if (!voice_in_range(voice) ||
-        !prepare_voice_play(pcm_s16, sample_count, sample_rate, &sdram_addr, &rate))
+    if (!voice_in_range(voice))
+        return OF_MIXER_HANDLE_INVALID;
+    uint8_t ctrl = prepare_voice_play(pcm_s16, sample_count, sample_rate, &sdram_addr, &rate);
+    if (!ctrl)
         return OF_MIXER_HANDLE_INVALID;
 
     uint32_t irq = mixer_irq_save_local();
@@ -748,7 +822,7 @@ static of_mixer_handle_t retrigger_voice_h(int voice, const uint8_t *pcm_s16,
     vol_target_shadow[voice] = VOL_TARGET_UNKNOWN;
     apply_vol_pan(voice);
 
-    write_ctrl(voice, 1u);   /* active | mono | no-loop */
+    write_ctrl(voice, ctrl);
     mixer_irq_restore_local(irq);
     return handle;
 }
@@ -907,10 +981,10 @@ int of_mixer_handle_voice(of_mixer_handle_t handle)
  * single-thread frames. */
 void of_mixer_pump(void)      { sw_mixer_pump(); }
 
-void of_mixer_set_loop(int voice, int loop_start, int loop_end)
+/* Keep the control word paired with its sample address. A timer callback
+ * must not reassign this slot between reading the shadow and writing CTRL. */
+static void set_loop_locked(int voice, int loop_start, int loop_end)
 {
-    if (!voice_in_range(voice)) return;
-
     uint8_t cur = ctrl_shadow[voice];
     if (loop_start < 0) {
         write_ctrl(voice, cur & ~4u);   /* clear loop bit */
@@ -921,21 +995,21 @@ void of_mixer_set_loop(int voice, int loop_start, int loop_end)
     }
 }
 
+void of_mixer_set_loop(int voice, int loop_start, int loop_end)
+{
+    if (!voice_in_range(voice)) return;
+    uint32_t irq = mixer_irq_save_local();
+    set_loop_locked(voice, loop_start, loop_end);
+    mixer_irq_restore_local(irq);
+}
+
 void of_mixer_set_loop_h(of_mixer_handle_t handle, int loop_start, int loop_end)
 {
     mixer_reap_ended_pending();
     uint32_t irq = mixer_irq_save_local();
     int voice = mixer_validate_handle_locked(handle);
-    if (voice >= 0) {
-        uint8_t cur = ctrl_shadow[voice];
-        if (loop_start < 0) {
-            write_ctrl(voice, cur & ~4u);
-        } else {
-            MIX_VOICE_LOOP_START(voice) = (uint32_t)loop_start;
-            if (loop_end > 0) MIX_VOICE_LOOP_END(voice) = (uint32_t)loop_end;
-            write_ctrl(voice, cur | 4u);
-        }
-    }
+    if (voice >= 0)
+        set_loop_locked(voice, loop_start, loop_end);
     mixer_irq_restore_local(irq);
 }
 
@@ -1119,19 +1193,19 @@ uint32_t of_mixer_poll_ended_h(of_mixer_handle_t *out_handles,
     return copied;
 }
 
-/* Update the packed voice→group mapping in HW.  32 voices × 2 bits split
- * across MIX_VOICE_GROUP_LO (voices 0..15) and MIX_VOICE_GROUP_HI (16..31).
- * Read-modify-write through the local shadow so per-voice updates don't
- * stomp other voices' group assignments. */
-static void write_voice_group_packed(void)
+/* Keep the allocator's byte array and the two packed MMIO words in sync
+ * under the same IRQ lock. A retrigger in the same group needs no write. */
+static void set_voice_group_locked(int voice, int group)
 {
-    uint32_t lo = 0, hi = 0;
-    for (int i = 0; i < 16; i++)
-        lo |= ((uint32_t)(group_shadow[i] & 0x3)) << (i * 2);
-    for (int i = 16; i < 32; i++)
-        hi |= ((uint32_t)(group_shadow[i] & 0x3)) << ((i - 16) * 2);
-    MIX_VOICE_GROUP_LO = lo;
-    MIX_VOICE_GROUP_HI = hi;
+    if (group_shadow[voice] == group)
+        return;
+    group_shadow[voice] = (uint8_t)group;
+    unsigned word = (unsigned)voice >> 4;
+    unsigned shift = ((unsigned)voice & 15u) * 2;
+    uint32_t packed = (packed_groups[word] & ~(3u << shift)) | ((uint32_t)group << shift);
+    packed_groups[word] = packed;
+    if (word == 0) MIX_VOICE_GROUP_LO = packed;
+    else           MIX_VOICE_GROUP_HI = packed;
 }
 
 void of_mixer_set_group(int voice, int group)
@@ -1139,8 +1213,7 @@ void of_mixer_set_group(int voice, int group)
     if (!voice_in_range(voice)) return;
     if (group < 0 || group >= MIXER_NUM_GROUPS) return;
     uint32_t irq = mixer_irq_save_local();
-    group_shadow[voice] = (uint8_t)group;
-    write_voice_group_packed();
+    set_voice_group_locked(voice, group);
     mixer_irq_restore_local(irq);
 }
 

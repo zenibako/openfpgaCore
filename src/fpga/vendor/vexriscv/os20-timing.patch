@@ -1,0 +1,126 @@
+# OS20 VexiiRiscv dual-lane forwarding and GShare timing
+# input-sha256 4f7c7fffaf44f289b9c066ec50a1154cd09d3c7582d14356dacb745b36280982
+# output-sha256 afff3ea8f92d561dca1f31ebdfcec02ee0bb2138682b4764e7413cca35e58174
+--- a/VexiiRiscv_os20.v
++++ b/VexiiRiscv_os20.v
+@@ -14928 +14928,39 @@
+-  assign fetch_logic_ctrls_0_down_GSharePlugin_logic_HASH = ({_zz_fetch_logic_ctrls_0_down_GSharePlugin_logic_HASH[0],{_zz_fetch_logic_ctrls_0_down_GSharePlugin_logic_HASH[1],{_zz_fetch_logic_ctrls_0_down_GSharePlugin_logic_HASH[2],{_zz_fetch_logic_ctrls_0_down_GSharePlugin_logic_HASH[3],{_zz_fetch_logic_ctrls_0_down_GSharePlugin_logic_HASH[4],{_zz_fetch_logic_ctrls_0_down_GSharePlugin_logic_HASH[5],{_zz_fetch_logic_ctrls_0_down_GSharePlugin_logic_HASH_1,{_zz_fetch_logic_ctrls_0_down_GSharePlugin_logic_HASH_2,_zz_fetch_logic_ctrls_0_down_GSharePlugin_logic_HASH_3}}}}}}}} ^ _zz_fetch_logic_ctrls_0_down_GSharePlugin_logic_HASH_4);
++  // Compute the fetch address for each branch outcome ahead of the
++  // late per-lane redirects. The BTB can update history without a jump.
++  // The trap may replace PC and history independently.
++  wire [31:0] os20_pc_other = TrapPlugin_logic_harts_0_trap_pcPort_valid ?
++      TrapPlugin_logic_harts_0_trap_pcPort_payload_pc :
++      (BtbPlugin_logic_pcPort_valid ? BtbPlugin_logic_pcPort_payload_pc : PcPlugin_logic_harts_0_self_flow_payload_pc);
++  wire [11:0] os20_hist_other = HistoryPlugin_logic_onFetch_ports_2_valid ?
++      HistoryPlugin_logic_onFetch_ports_2_payload_history :
++      (HistoryPlugin_logic_onFetch_ports_0_valid ? HistoryPlugin_logic_onFetch_ports_0_payload_history :
++       HistoryPlugin_logic_onFetch_value);
++  // On an age tie neither PC wins. Both history terms survive the OR.
++  wire [11:0] os20_hist_tie = HistoryPlugin_logic_onFetch_ports_2_valid ?
++      HistoryPlugin_logic_onFetch_ports_2_payload_history :
++      (early0_BranchPlugin_logic_historyPort_payload_history | early1_BranchPlugin_logic_historyPort_payload_history);
++  wire [31:0] os20_pc_lane0 = TrapPlugin_logic_harts_0_trap_pcPort_valid ?
++      TrapPlugin_logic_harts_0_trap_pcPort_payload_pc : early0_BranchPlugin_logic_pcPort_payload_pc;
++  wire [11:0] os20_hist_lane0 = HistoryPlugin_logic_onFetch_ports_2_valid ?
++      HistoryPlugin_logic_onFetch_ports_2_payload_history : early0_BranchPlugin_logic_historyPort_payload_history;
++  wire [31:0] os20_pc_lane1 = TrapPlugin_logic_harts_0_trap_pcPort_valid ?
++      TrapPlugin_logic_harts_0_trap_pcPort_payload_pc : early1_BranchPlugin_logic_pcPort_payload_pc;
++  wire [11:0] os20_hist_lane1 = HistoryPlugin_logic_onFetch_ports_2_valid ?
++      HistoryPlugin_logic_onFetch_ports_2_payload_history : early1_BranchPlugin_logic_historyPort_payload_history;
++  (* keep *) wire [9:0] os20_hash_other =
++      {os20_pc_other[3], os20_pc_other[4], os20_pc_other[5], os20_pc_other[6], os20_pc_other[7], os20_pc_other[8], os20_pc_other[9], os20_pc_other[10], os20_pc_other[11], os20_pc_other[12]} ^ os20_hist_other[9:0];
++  (* keep *) wire [9:0] os20_hash_lane0 =
++      {os20_pc_lane0[3], os20_pc_lane0[4], os20_pc_lane0[5], os20_pc_lane0[6], os20_pc_lane0[7], os20_pc_lane0[8], os20_pc_lane0[9], os20_pc_lane0[10], os20_pc_lane0[11], os20_pc_lane0[12]} ^ os20_hist_lane0[9:0];
++  (* keep *) wire [9:0] os20_hash_lane1 =
++      {os20_pc_lane1[3], os20_pc_lane1[4], os20_pc_lane1[5], os20_pc_lane1[6], os20_pc_lane1[7], os20_pc_lane1[8], os20_pc_lane1[9], os20_pc_lane1[10], os20_pc_lane1[11], os20_pc_lane1[12]} ^ os20_hist_lane1[9:0];
++  (* keep *) wire [9:0] os20_hash_tie =
++      {os20_pc_other[3], os20_pc_other[4], os20_pc_other[5], os20_pc_other[6], os20_pc_other[7], os20_pc_other[8], os20_pc_other[9], os20_pc_other[10], os20_pc_other[11], os20_pc_other[12]} ^ os20_hist_tie[9:0];
++  // The PC aggregator uses strict age order. Its branch valids are
++  // qualified by lane age and independent of trap selection.
++  (* keep *) wire os20_gshare_lo = HistoryPlugin_logic_onFetch_ports_1_valid &&
++      !PcPlugin_logic_harts_0_aggregator_valids_2;
++  (* keep *) wire os20_gshare_hi = HistoryPlugin_logic_onFetch_ports_1_valid &&
++      !PcPlugin_logic_harts_0_aggregator_valids_1;
++  assign fetch_logic_ctrls_0_down_GSharePlugin_logic_HASH = os20_gshare_hi ?
++      (os20_gshare_lo ? os20_hash_tie : os20_hash_lane1) :
++      (os20_gshare_lo ? os20_hash_lane0 : os20_hash_other);
+@@ -19112 +19150,8 @@
+-  assign lane0_integer_WriteBackPlugin_logic_stages_0_muxed = ((lane0_integer_WriteBackPlugin_logic_stages_0_hits[0] ? early0_BranchPlugin_logic_wb_payload : 32'h0) | (lane0_integer_WriteBackPlugin_logic_stages_0_hits[1] ? lane0_IntFormatPlugin_logic_stages_0_wb_payload : 32'h0));
++  // Integer formatting at this stage is a pass-through. Qualify
++  // each source before its payload reaches the shared bypass bus.
++  (* keep *) wire os20_wb0_alu = lane0_integer_WriteBackPlugin_logic_stages_0_hits[1] && lane0_IntFormatPlugin_logic_stages_0_hits[0];
++  (* keep *) wire os20_wb0_shift = lane0_integer_WriteBackPlugin_logic_stages_0_hits[1] && lane0_IntFormatPlugin_logic_stages_0_hits[1];
++  assign lane0_integer_WriteBackPlugin_logic_stages_0_muxed =
++      (lane0_integer_WriteBackPlugin_logic_stages_0_hits[0] ? early0_BranchPlugin_logic_wb_payload : 32'h0) |
++      (os20_wb0_alu ? early0_IntAluPlugin_logic_wb_payload : 32'h0) |
++      (os20_wb0_shift ? early0_BarrelShifterPlugin_logic_wb_payload : 32'h0);
+@@ -19136 +19181,8 @@
+-  assign lane1_integer_WriteBackPlugin_logic_stages_0_muxed = ((lane1_integer_WriteBackPlugin_logic_stages_0_hits[0] ? early1_BranchPlugin_logic_wb_payload : 32'h0) | (lane1_integer_WriteBackPlugin_logic_stages_0_hits[1] ? lane1_IntFormatPlugin_logic_stages_0_wb_payload : 32'h0));
++  // Integer formatting at this stage is a pass-through. Qualify
++  // each source before its payload reaches the shared bypass bus.
++  (* keep *) wire os20_wb1_alu = lane1_integer_WriteBackPlugin_logic_stages_0_hits[1] && lane1_IntFormatPlugin_logic_stages_0_hits[0];
++  (* keep *) wire os20_wb1_shift = lane1_integer_WriteBackPlugin_logic_stages_0_hits[1] && lane1_IntFormatPlugin_logic_stages_0_hits[1];
++  assign lane1_integer_WriteBackPlugin_logic_stages_0_muxed =
++      (lane1_integer_WriteBackPlugin_logic_stages_0_hits[0] ? early1_BranchPlugin_logic_wb_payload : 32'h0) |
++      (os20_wb1_alu ? early1_IntAluPlugin_logic_wb_payload : 32'h0) |
++      (os20_wb1_shift ? early1_BarrelShifterPlugin_logic_wb_payload : 32'h0);
+@@ -21351,0 +21404,10 @@
++  // Keep both newest results off the older forwarding tree.
++  // Lane 0 retains priority, including when several selects are asserted.
++  (* keep *) wire [31:0] os20_lane0_rs1_older =
++      (_zz_execute_ctrl1_down_integer_RS1_lane0[1] ? execute_ctrl3_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS1_lane0[2] ? execute_ctrl3_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS1_lane0[3] ? execute_ctrl4_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS1_lane0[4] ? execute_ctrl4_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS1_lane0[5] ? execute_ctrl5_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS1_lane0[6] ? execute_ctrl5_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS1_lane0[7] ? execute_lane0_bypasser_integer_RS1_port_data : 32'h0);
+@@ -21353 +21415,2 @@
+-    _zz_execute_ctrl1_down_integer_RS1_lane0_1 = ((((_zz__zz_execute_ctrl1_down_integer_RS1_lane0_1 ? execute_ctrl2_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : _zz__zz_execute_ctrl1_down_integer_RS1_lane0_1_1) | (_zz__zz_execute_ctrl1_down_integer_RS1_lane0_1_2 ? execute_ctrl3_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : _zz__zz_execute_ctrl1_down_integer_RS1_lane0_1_3)) | ((_zz__zz_execute_ctrl1_down_integer_RS1_lane0_1_4 ? execute_ctrl3_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : _zz__zz_execute_ctrl1_down_integer_RS1_lane0_1_5) | (_zz__zz_execute_ctrl1_down_integer_RS1_lane0_1_6 ? execute_ctrl4_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : _zz__zz_execute_ctrl1_down_integer_RS1_lane0_1_7))) | (((_zz__zz_execute_ctrl1_down_integer_RS1_lane0_1_8 ? execute_ctrl4_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : _zz__zz_execute_ctrl1_down_integer_RS1_lane0_1_9) | (_zz__zz_execute_ctrl1_down_integer_RS1_lane0_1_10 ? execute_ctrl5_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : _zz__zz_execute_ctrl1_down_integer_RS1_lane0_1_11)) | ((_zz__zz_execute_ctrl1_down_integer_RS1_lane0_1_12 ? execute_ctrl5_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : _zz__zz_execute_ctrl1_down_integer_RS1_lane0_1_13) | (_zz__zz_execute_ctrl1_down_integer_RS1_lane0_1_14 ? execute_lane0_bypasser_integer_RS1_port_data : _zz__zz_execute_ctrl1_down_integer_RS1_lane0_1_15))));
++    _zz_execute_ctrl1_down_integer_RS1_lane0_1 = os20_lane0_rs1_older |
++        (_zz_execute_ctrl1_down_integer_RS1_lane0[0] ? execute_ctrl2_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : 32'h0);
+@@ -21404,0 +21468,10 @@
++  // Keep both newest results off the older forwarding tree.
++  // Lane 0 retains priority, including when several selects are asserted.
++  (* keep *) wire [31:0] os20_lane0_rs2_older =
++      (_zz_execute_ctrl1_down_integer_RS2_lane0[1] ? execute_ctrl3_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS2_lane0[2] ? execute_ctrl3_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS2_lane0[3] ? execute_ctrl4_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS2_lane0[4] ? execute_ctrl4_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS2_lane0[5] ? execute_ctrl5_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS2_lane0[6] ? execute_ctrl5_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS2_lane0[7] ? execute_lane0_bypasser_integer_RS2_port_data : 32'h0);
+@@ -21406 +21479,2 @@
+-    _zz_execute_ctrl1_down_integer_RS2_lane0_1 = ((((_zz__zz_execute_ctrl1_down_integer_RS2_lane0_1 ? execute_ctrl2_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : _zz__zz_execute_ctrl1_down_integer_RS2_lane0_1_1) | (_zz__zz_execute_ctrl1_down_integer_RS2_lane0_1_2 ? execute_ctrl3_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : _zz__zz_execute_ctrl1_down_integer_RS2_lane0_1_3)) | ((_zz__zz_execute_ctrl1_down_integer_RS2_lane0_1_4 ? execute_ctrl3_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : _zz__zz_execute_ctrl1_down_integer_RS2_lane0_1_5) | (_zz__zz_execute_ctrl1_down_integer_RS2_lane0_1_6 ? execute_ctrl4_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : _zz__zz_execute_ctrl1_down_integer_RS2_lane0_1_7))) | (((_zz__zz_execute_ctrl1_down_integer_RS2_lane0_1_8 ? execute_ctrl4_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : _zz__zz_execute_ctrl1_down_integer_RS2_lane0_1_9) | (_zz__zz_execute_ctrl1_down_integer_RS2_lane0_1_10 ? execute_ctrl5_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : _zz__zz_execute_ctrl1_down_integer_RS2_lane0_1_11)) | ((_zz__zz_execute_ctrl1_down_integer_RS2_lane0_1_12 ? execute_ctrl5_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : _zz__zz_execute_ctrl1_down_integer_RS2_lane0_1_13) | (_zz__zz_execute_ctrl1_down_integer_RS2_lane0_1_14 ? execute_lane0_bypasser_integer_RS2_port_data : _zz__zz_execute_ctrl1_down_integer_RS2_lane0_1_15))));
++    _zz_execute_ctrl1_down_integer_RS2_lane0_1 = os20_lane0_rs2_older |
++        (_zz_execute_ctrl1_down_integer_RS2_lane0[0] ? execute_ctrl2_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : 32'h0);
+@@ -22353,0 +22428,10 @@
++  // Keep both newest results off the older forwarding tree.
++  // Lane 0 retains priority, including when several selects are asserted.
++  (* keep *) wire [31:0] os20_lane1_rs1_older =
++      (_zz_execute_ctrl1_down_integer_RS1_lane1[1] ? execute_ctrl3_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS1_lane1[2] ? execute_ctrl3_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS1_lane1[3] ? execute_ctrl4_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS1_lane1[4] ? execute_ctrl4_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS1_lane1[5] ? execute_ctrl5_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS1_lane1[6] ? execute_ctrl5_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS1_lane1[7] ? execute_lane1_bypasser_integer_RS1_port_data : 32'h0);
+@@ -22355 +22439,2 @@
+-    _zz_execute_ctrl1_down_integer_RS1_lane1_1 = ((((_zz__zz_execute_ctrl1_down_integer_RS1_lane1_1 ? execute_ctrl2_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : _zz__zz_execute_ctrl1_down_integer_RS1_lane1_1_1) | (_zz__zz_execute_ctrl1_down_integer_RS1_lane1_1_2 ? execute_ctrl3_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : _zz__zz_execute_ctrl1_down_integer_RS1_lane1_1_3)) | ((_zz__zz_execute_ctrl1_down_integer_RS1_lane1_1_4 ? execute_ctrl3_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : _zz__zz_execute_ctrl1_down_integer_RS1_lane1_1_5) | (_zz__zz_execute_ctrl1_down_integer_RS1_lane1_1_6 ? execute_ctrl4_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : _zz__zz_execute_ctrl1_down_integer_RS1_lane1_1_7))) | (((_zz__zz_execute_ctrl1_down_integer_RS1_lane1_1_8 ? execute_ctrl4_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : _zz__zz_execute_ctrl1_down_integer_RS1_lane1_1_9) | (_zz__zz_execute_ctrl1_down_integer_RS1_lane1_1_10 ? execute_ctrl5_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : _zz__zz_execute_ctrl1_down_integer_RS1_lane1_1_11)) | ((_zz__zz_execute_ctrl1_down_integer_RS1_lane1_1_12 ? execute_ctrl5_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : _zz__zz_execute_ctrl1_down_integer_RS1_lane1_1_13) | (_zz__zz_execute_ctrl1_down_integer_RS1_lane1_1_14 ? execute_lane1_bypasser_integer_RS1_port_data : _zz__zz_execute_ctrl1_down_integer_RS1_lane1_1_15))));
++    _zz_execute_ctrl1_down_integer_RS1_lane1_1 = os20_lane1_rs1_older |
++        (_zz_execute_ctrl1_down_integer_RS1_lane1[0] ? execute_ctrl2_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : 32'h0);
+@@ -22406,0 +22492,10 @@
++  // Keep both newest results off the older forwarding tree.
++  // Lane 0 retains priority, including when several selects are asserted.
++  (* keep *) wire [31:0] os20_lane1_rs2_older =
++      (_zz_execute_ctrl1_down_integer_RS2_lane1[1] ? execute_ctrl3_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS2_lane1[2] ? execute_ctrl3_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS2_lane1[3] ? execute_ctrl4_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS2_lane1[4] ? execute_ctrl4_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS2_lane1[5] ? execute_ctrl5_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS2_lane1[6] ? execute_ctrl5_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : 32'h0) |
++      (_zz_execute_ctrl1_down_integer_RS2_lane1[7] ? execute_lane1_bypasser_integer_RS2_port_data : 32'h0);
+@@ -22408 +22503,2 @@
+-    _zz_execute_ctrl1_down_integer_RS2_lane1_1 = ((((_zz__zz_execute_ctrl1_down_integer_RS2_lane1_1 ? execute_ctrl2_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : _zz__zz_execute_ctrl1_down_integer_RS2_lane1_1_1) | (_zz__zz_execute_ctrl1_down_integer_RS2_lane1_1_2 ? execute_ctrl3_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : _zz__zz_execute_ctrl1_down_integer_RS2_lane1_1_3)) | ((_zz__zz_execute_ctrl1_down_integer_RS2_lane1_1_4 ? execute_ctrl3_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : _zz__zz_execute_ctrl1_down_integer_RS2_lane1_1_5) | (_zz__zz_execute_ctrl1_down_integer_RS2_lane1_1_6 ? execute_ctrl4_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : _zz__zz_execute_ctrl1_down_integer_RS2_lane1_1_7))) | (((_zz__zz_execute_ctrl1_down_integer_RS2_lane1_1_8 ? execute_ctrl4_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : _zz__zz_execute_ctrl1_down_integer_RS2_lane1_1_9) | (_zz__zz_execute_ctrl1_down_integer_RS2_lane1_1_10 ? execute_ctrl5_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : _zz__zz_execute_ctrl1_down_integer_RS2_lane1_1_11)) | ((_zz__zz_execute_ctrl1_down_integer_RS2_lane1_1_12 ? execute_ctrl5_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : _zz__zz_execute_ctrl1_down_integer_RS2_lane1_1_13) | (_zz__zz_execute_ctrl1_down_integer_RS2_lane1_1_14 ? execute_lane1_bypasser_integer_RS2_port_data : _zz__zz_execute_ctrl1_down_integer_RS2_lane1_1_15))));
++    _zz_execute_ctrl1_down_integer_RS2_lane1_1 = os20_lane1_rs2_older |
++        (_zz_execute_ctrl1_down_integer_RS2_lane1[0] ? execute_ctrl2_down_lane1_integer_WriteBackPlugin_logic_DATA_lane1 : 32'h0);

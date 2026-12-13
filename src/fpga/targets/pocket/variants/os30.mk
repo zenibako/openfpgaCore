@@ -90,6 +90,7 @@
 # the slack-rich clk_analog domain.
 # Standard os30 = the Half-Life profile at 95 MHz unless OS30_CLASSIC=1.
 OS30_CLASSIC ?= 0
+OS30_OPTIMIZED ?= 0
 ifneq ($(OS30_CLASSIC),1)
 OS30_HALFLIFE ?= 1
 OS30_HALFLIFE_CLK95 ?= $(if $(filter 1,$(OS30_HALFLIFE_CLK90)),0,1)
@@ -432,4 +433,44 @@ endif
 # As standard os30 it pairs with the os.bin built from the same firmware link
 # (like os20/os25), so the MIF is rebuilt by default; a game that pins an
 # already published os.bin passes KEEP_FIRMWARE_MIF=1 FIRMWARE_MIF_SHA256=<sha>.
+endif
+
+# Opt-in 95 MHz experiment. Separate the build, seed and bitstream from
+# standard os30. The Pocket limits the bitstream filename to 15 characters.
+# Seed 14 is a timing reference only. With MIF 341436a3 and four Quartus
+# processors it missed setup by 0.044 ns (hold +0.026 ns). Do not ship it.
+#   make build VARIANT=os30 OS30_OPTIMIZED=1
+#   make timing VARIANT=os30 OS30_OPTIMIZED=1
+ifeq ($(OS30_OPTIMIZED),1)
+ifneq ($(OS30_HALFLIFE),1)
+$(error OS30_OPTIMIZED requires standard os30)
+endif
+ifneq ($(filter INCLUDE_CLK95 INCLUDE_CLK90 INCLUDE_OS30_SDRAM166 INCLUDE_OS30_SDRAM_FAST,$(DEFS)),INCLUDE_CLK95)
+$(error OS30_OPTIMIZED requires the standard 95 MHz clocks)
+endif
+# Two-word blend reads, texture queues in M10K, masked GPU bursts,
+# paired triangle UV RAM and the first-line framebuffer swap cutoff.
+DEFS := $(filter-out INCLUDE_CB_WINDOW1 INCLUDE_TEX_QUEUE_MLAB,$(DEFS)) \
+        INCLUDE_CB_WINDOW2 OS30_TRIAL_BURSTS OS30_PACK_UV OS30_GUARD_FIRST_FETCH
+DEFS += OS30_CB_LATE_ONLY OS30_TEX_TIMING OS30_SPAN_ORIGIN_RAM
+# Sampling forwards every early-restart fill into the P2b word.
+ifneq ($(words $(filter INCLUDE_HLP_FRAGMENT INCLUDE_Z_COMPARE_PARALLEL INCLUDE_Z_WINDOW_PREDECODE INCLUDE_Z_EARLY_RESTART,$(DEFS))),4)
+$(error OS30_OPTIMIZED requires the Half-Life depth pipeline with early restart)
+endif
+DEFS += OS30_Z_FOLD_MISS OS30_Z_SAMPLE
+JOB ?= os30-optimized
+BITSTREAM ?= os30opt
+SEED_FILE := seeds/os30-optimized.seed
+
+# Retain the generated C1A for standard os30. Factor operand forwarding,
+# the predictor address and local RAM enables in a job-local copy.
+# Pin both hashes so another CPU cannot receive this exact patch.
+PROJECT_CPU = $(BDIR)/VexiiRiscv_os30_c1at.v
+bld/%/VexiiRiscv_os30_c1at.v: $(VEXII_OUT) $(VEXII_DIR)/../os30_c1at-forward.patch
+	@mkdir -p "$(@D)"
+	@set -e; \
+	 echo 'b08ac9eb3d60242122c7e1969300943eb2b6c0846e6b842718d1a5fc3c00ff17  $<' | sha256sum -c -; \
+	 patch -s -f -F0 -r - -o "$@.tmp" "$<" < "$(word 2,$^)"; \
+	 echo 'c2348d2ec1cfd35ecf9412b52a0d4d980058facdce11bfd4c9e50837341a5076  $@.tmp' | sha256sum -c -; \
+	 mv "$@.tmp" "$@"
 endif

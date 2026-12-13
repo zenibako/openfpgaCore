@@ -34,6 +34,9 @@ make sdk DEST=<sdk checkout> # copy headers and runtime into an SDK checkout
 `make use-mister` or `make use-os30` sets a sticky default; `make` lists all
 goals.
 
+See [Pocket audio](src/fpga/targets/pocket/AUDIO.md) for the optional
+compact mixer, immutable sample cache and audio regression tests.
+
 ## Retained Quake2 release
 
 The supported Quake2 I64 release is a frozen, hardware-tested app/core pair,

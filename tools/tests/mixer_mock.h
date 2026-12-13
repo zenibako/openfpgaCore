@@ -15,6 +15,7 @@ static volatile uint32_t *test_clear(void);
 #define MIX_VOICE_LEN(v) MIX_VOICE_FIELD(v, 1)
 #define MIX_VOICE_RATE(v) MIX_VOICE_FIELD(v, 2)
 #define MIX_VOICE_CTRL(v) MIX_VOICE_FIELD(v, 3)
+#define MIX_VOICE_CTRL_IMMUTABLE (1u << 4)
 #define MIX_VOICE_POS_WR(v) MIX_VOICE_FIELD(v, 4)
 #define MIX_VOICE_VOL_LR(v) MIX_VOICE_FIELD(v, 6)
 #define MIX_VOICE_LOOP_END(v) MIX_VOICE_FIELD(v, 7)

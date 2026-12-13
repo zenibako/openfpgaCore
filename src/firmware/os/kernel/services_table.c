@@ -281,6 +281,9 @@ void services_table_init(void) {
 
     /* Dock state */
     svc->input_is_docked = of_input_is_docked;
+
+    svc->mixer_alloc_immutable_for_group_h = of_mixer_alloc_immutable_for_group_h;
+    svc->mixer_publish_immutable_pcm = of_mixer_publish_immutable_pcm;
 }
 
 void services_table_set_smp_bank(const void *base, uint32_t size) {
