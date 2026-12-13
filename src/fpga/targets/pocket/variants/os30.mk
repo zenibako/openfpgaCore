@@ -440,8 +440,9 @@ endif
 # Seed 14 is a timing reference only. With MIF 341436a3 and four Quartus
 # processors it missed setup by 0.044 ns (hold +0.026 ns). Do not ship it.
 #   make build VARIANT=os30 OS30_OPTIMIZED=1
-# The 1.0 Pocket image adds the cached mixer: seed 11
-# (seeds/os30-optimized-audio.seed), setup -0.043 ns, hold +0.069 ns.
+# The 1.0 Pocket image adds the cached mixer: seed 46
+# (seeds/os30-optimized-audio.seed) passes all 144 checks, setup +0.070 ns,
+# hold +0.021 ns.
 # OS30_CPU_FAIR4 (four-grant CPU guard) stays off; see os30/core_top.v.
 #   make build VARIANT=os30 OS30_OPTIMIZED=1 AUDIO_BANK=1 QPROCS=4
 #   make timing VARIANT=os30 OS30_OPTIMIZED=1

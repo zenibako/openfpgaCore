@@ -3175,7 +3175,7 @@ assign video_hs = vidout_hs;
         // CPU waits to four competing grants when the command ring is
         // backed up. The short-ring path still allows at most one.
         // Opt-in: with it the optimized os30 missed 95 MHz setup by
-        // 0.24-0.37 ns (seeds 14 and 11); the 1.0 image (seed 11, -0.043 ns)
+        // 0.24-0.37 ns (seeds 14 and 11); the 1.0 image (seed 46, passes)
         // keeps the default threshold of eight.
         .CPU_FAIR_THRESHOLD(4),
 `endif
