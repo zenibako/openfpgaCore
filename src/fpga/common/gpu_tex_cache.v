@@ -194,6 +194,17 @@ reg flush_pending;
 wire flush_block = flush || flush_pending;
 
 // ---- Stage 2 registers — one set per port ----
+`ifdef POCKET_TEX_TIMING
+// Keep the tag-compare inputs registered. Retiming these through
+// reset and state logic lengthens the path to the next RAM access.
+(* preserve, dont_retime *) reg pipe_valid_a /*verilator public_flat_rd*/;
+(* preserve, dont_retime *) reg  [25:0] pipe_addr_a;
+reg         pipe_wide_a;
+
+(* preserve, dont_retime *) reg pipe_valid_b /*verilator public_flat_rd*/;
+reg  [25:0] pipe_addr_b;
+(* preserve, dont_retime *) reg  [B_TAG_BITS-1:0] pipe_tag_b_r;
+`else
 reg pipe_valid_a /*verilator public_flat_rd*/;
 reg  [25:0] pipe_addr_a;
 reg         pipe_wide_a;
@@ -201,6 +212,7 @@ reg         pipe_wide_a;
 reg pipe_valid_b /*verilator public_flat_rd*/;
 reg  [25:0] pipe_addr_b;
 reg  [B_TAG_BITS-1:0] pipe_tag_b_r;
+`endif
 reg  [1:0]          pipe_byte_b_r;
 reg         pipe_wide_b;
 
@@ -321,6 +333,26 @@ wire [B_WORD_BITS-1:0] addr_word_b = req_addr_b[B_LINE_BITS-1:2];
 // to FFs (Error 276003: "Cannot convert all sets of registers into
 // RAM megafunctions").  This version reads from M10K in both cases;
 // the address mux is fine in M10K's SDP interface.
+`ifdef POCKET_TEX_TIMING
+// A non-flushed fill always reads its owning port. A accepts any
+// replacement, while B needs room in its two response slots. Neither
+// address selector needs the tag compare. Idle addresses are unused.
+wire prime_b = state_fillout_prime && lat_port
+            && (!req_valid_b || (pipe_b_live && held_valid_b));
+
+wire [SET_BITS-1:0]    read_set_a  = req_valid ? addr_set_a  : lat_set;
+wire [WORD_BITS-1:0]   read_word_a = req_valid ? addr_word_a : lat_word;
+wire                   read_en_a   = !flush_block
+    && ((state_pipe_ready && req_valid && !pipe_miss_a)
+        || (state_fillout_ready && !lat_port));
+
+wire [B_SET_BITS-1:0]  read_set_b  = prime_b ? lat_set_b  : addr_set_b;
+wire [B_WORD_BITS-1:0] read_word_b = prime_b ? lat_word_b : addr_word_b;
+wire                   read_en_b   = !flush_block
+    && ((state_pipe_ready && req_valid_b
+         && (!pipe_b_live || (pipe_hit_b && !held_valid_b)))
+        || (state_fillout_ready && lat_port));
+`else
 wire prime_a = state_fillout_prime && (lat_port == 1'b0)
             && !flush_block
             && !(req_valid && req_ready);
@@ -335,6 +367,7 @@ wire                   read_en_a   = (req_valid && req_ready) || prime_a;
 wire [B_SET_BITS-1:0]  read_set_b  = prime_b ? lat_set_b  : addr_set_b;
 wire [B_WORD_BITS-1:0] read_word_b = prime_b ? lat_word_b : addr_word_b;
 wire                   read_en_b   = accept_b || prime_b;
+`endif
 
 // Reads and fills occupy disjoint FSM states. Multiplex the fill address
 // onto port A so each memory has two physical ports, rather than inferring
@@ -347,10 +380,20 @@ wire                   read_en_b   = accept_b || prime_b;
 wire fill_to_b  = SPLIT_B && lat_port;
 wire data_write = reset_n && (state == S_FILL_DATA) && axi_rvalid && !fill_to_b;
 wire tag_write = reset_n && ((state == S_INIT) || (data_write && axi_rlast));
+`ifdef POCKET_TEX_TIMING
+// No read can use port A during a fill, including gaps between data
+// beats and fills to the separate B store. Keep AXI valid and store
+// selection on the write enables only.
+wire [SET_BITS-1:0] tag_address_a = (state == S_INIT) ? init_counter[SET_BITS-1:0]
+    : (state == S_FILL_DATA) ? lat_set : read_set_a;
+wire [SET_BITS+WORD_BITS-1:0] data_address_a = (state == S_FILL_DATA)
+    ? {lat_set, fill_beat[WORD_BITS-1:0]} : {read_set_a, read_word_a};
+`else
 wire [SET_BITS-1:0] tag_address_a = tag_write
     ? ((state == S_INIT) ? init_counter[SET_BITS-1:0] : lat_set) : read_set_a;
 wire [SET_BITS+WORD_BITS-1:0] data_address_a = data_write
     ? {lat_set, fill_beat[WORD_BITS-1:0]} : {read_set_a, read_word_a};
+`endif
 wire [TAG_BITS:0] tag_write_data = (state == S_INIT)
     ? {(TAG_BITS+1){1'b0}} : {1'b1, lat_tag};
 
@@ -696,7 +739,7 @@ always @(posedge clk) begin
                 // S_PIPE.
                 // pipe_*_x is a single-writer reg (this FSM block);
                 // rd_*_x is updated by the M10K-read latch above using
-                // the prime_a / prime_b combinational signals which
+                // the per-port read controls and addresses which
                 // mirror the conditions here.  Single posedge T sees
                 // both pipe_*_x and rd_*_x land at their correct
                 // POST-edge values.

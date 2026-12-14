@@ -1,0 +1,4 @@
+# os30 Half-Life profile at 95 MHz (OS30_HALFLIFE=1 OS30_HALFLIFE_CLK95=1
+# OS30_HALFLIFE_CLK95_SPEED=0): appended after os30-halflife.qsf. Only the
+# 95 MHz CPU/RAM PLL; the profile keeps os30.qsf's fitter settings.
+set_global_assignment -name VERILOG_FILE megafunctions/mf_pllram_95.v

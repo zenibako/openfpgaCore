@@ -21,6 +21,8 @@ VEXII_DIR  = ../../vendor/vexriscv/VexiiRiscv
 # os30_c1a) — VARIANT, the seed, the qsf and the bitstream name do not change.
 VEXII_CFG ?= $(VARIANT)
 VEXII_OUT  = $(VEXII_DIR)/VexiiRiscv_$(VEXII_CFG).v
+# A profile may derive a job-local file from the generated CPU.
+PROJECT_CPU ?= $(VEXII_OUT)
 TEST_DIR   = ../../test
 ROOT_DIR   = ../../../..
 RELEASE_DIR = $(ROOT_DIR)/build/pocket/Cores/ThinkElastic.openfpgaOS
@@ -54,7 +56,27 @@ $(if $(filter $(VARIANT),$(VARIANTS)),,$(error Unknown VARIANT '$(VARIANT)' — 
 # config (VEXII_CFG) and that names the $(VEXII_OUT) rule target below.
 DEFS :=
 include variants/$(VARIANT).mk
+# Bank caching builds on the compact mixer. Compact alone is the smaller
+# alternative for os20/os25 and is already selected by standard os30.
+ifeq ($(AUDIO_BANK),1)
+DEFS += INCLUDE_AUDIO_MIXER_BANK
+AUDIO_PROFILE := audio
+else ifeq ($(AUDIO_COMPACT),1)
+ifeq ($(filter INCLUDE_AUDIO_MIXER_COMPACT,$(DEFS)),)
+DEFS += INCLUDE_AUDIO_MIXER_COMPACT
+AUDIO_PROFILE := compact
+endif
+endif
 VARIANT_DEFS := $(DEFS)
+
+# os20 and os25 have distinct generated forwarding and predictor logic.
+# Apply only the patch for the selected CPU to a private build copy.
+ifneq ($(CPU_TIMING_PATCH),)
+JOB ?= $(VARIANT)-optimized
+BITSTREAM ?= $(VARIANT)opt
+SEED_FILE := seeds/$(VARIANT)-optimized.seed
+PROJECT_CPU = $(BDIR)/VexiiRiscv_$(VARIANT)_timing.v
+endif
 
 # JOB names the build INSTANCE.  Defaults to the variant (so `make build
 # VARIANT=os30` → bld/os30), but a parallel seed search assigns distinct jobs
@@ -62,6 +84,14 @@ VARIANT_DEFS := $(DEFS)
 # dirs and never collide.  SEED can be overridden per job on the command line.
 # BDIR/QOUT give each job its OWN db/ + output_files/ so builds share zero
 # writable paths (concurrent-safe).
+ifneq ($(AUDIO_PROFILE),)
+# Keep audio builds, sweep winners and bitstreams separate from both the
+# standard and optimized CPU/GPU projects. Start with the parent seed.
+JOB := $(or $(JOB),$(VARIANT))-$(AUDIO_PROFILE)
+BITSTREAM := $(or $(BITSTREAM),$(VARIANT))$(if $(filter audio,$(AUDIO_PROFILE)),ab,ac)
+AUDIO_PARENT_SEED := $(or $(SEED_FILE),seeds/$(VARIANT).seed)
+SEED_FILE := $(basename $(AUDIO_PARENT_SEED))-$(AUDIO_PROFILE).seed
+endif
 JOB ?= $(VARIANT)
 BDIR := bld/$(JOB)
 QOUT := $(BDIR)/output_files
@@ -182,7 +212,8 @@ $(VEXII_OUT): $(VEXII_DIR)/../generate_vexii.sh \
               $(VEXII_DIR)/../factor_fetch_ready.pl \
               $(VEXII_DIR)/../retime_dcache_writes.pl \
               $(VEXII_DIR)/../retime_fpu_matches.pl \
-              $(if $(filter os25,$(VEXII_CFG)),$(VEXII_DIR)/../retime_int_matches.pl $(VEXII_DIR)/../retime_aligner_buffer.pl) \
+              $(if $(filter os20 os25,$(VEXII_CFG)),$(VEXII_DIR)/../retime_int_matches.pl) \
+              $(if $(filter os25,$(VEXII_CFG)),$(VEXII_DIR)/../retime_aligner_buffer.pl) \
               $(VEXII_DIR)/../retime_fetch_pipeline.pl \
               $(VEXII_DIR)/../optimize_os20_timing.pl \
               $(if $(filter os30 os30_c1a,$(VEXII_CFG)),$(VEXII_DIR)/../factor_os30_fp_rs3.pl $(VEXII_DIR)/../factor_os30_frontend.pl $(VEXII_DIR)/../os30-rvc-pipeline.patch $(VEXII_DIR)/../factor_os30_load_forward.pl $(VEXII_DIR)/../factor_os30_control_paths.pl $(VEXII_DIR)/../factor_os30_parallel_paths.pl $(VEXII_DIR)/../factor_os30_endpoint_paths.pl) \
@@ -253,7 +284,19 @@ quartus-image:
 
 # Regenerate when the configuration or generator changes. Removing the
 # generated netlist also forces a rebuild.
-cpu: $(VEXII_OUT)
+cpu: $(PROJECT_CPU)
+
+ifneq ($(CPU_TIMING_PATCH),)
+# SpinalHDL's two git hashes in the preamble vary with the checkout.
+# Verify every byte starting at the timescale directive.
+bld/%/VexiiRiscv_$(VARIANT)_timing.v: $(VEXII_OUT) $(CPU_TIMING_PATCH) variants/$(VARIANT).mk
+	@mkdir -p "$(@D)"
+	@set -e; \
+	 test "$$(sed -n '/^`timescale/,$$p' "$<" | sha256sum | cut -d' ' -f1)" = "$(TIMING_CPU_IN_SHA)" || { echo "Unexpected CPU RTL in $<" >&2; exit 1; }; \
+	 patch -s -f -F0 -r - -o "$@.tmp" "$<" < "$(word 2,$^)"; \
+	 test "$$(sed -n '/^`timescale/,$$p' "$@.tmp" | sha256sum | cut -d' ' -f1)" = "$(TIMING_CPU_OUT_SHA)" || { echo "Unexpected CPU RTL in $@.tmp" >&2; exit 1; }; \
+	 mv "$@.tmp" "$@"
+endif
 
 # ── Build artifact installers ───────────────────────────────────────
 #
@@ -351,6 +394,9 @@ VARIANT_QSF := $(wildcard variants/$(VARIANT).qsf) $(PROFILE_QSF)
 # Optional exact-source snapshots for one variant; other variants retain the master.
 VARIANT_SOURCE_MAP := $(wildcard variants/$(VARIANT).sources)
 NETLIST_EXTRA_FILES := $(VARIANT_QSF) $(VARIANT_SOURCE_MAP) $(wildcard variants/$(VARIANT).sdc)
+ifneq ($(filter INCLUDE_AUDIO_MIXER_BANK INCLUDE_AUDIO_MIXER_COMPACT,$(VARIANT_DEFS)),)
+NETLIST_EXTRA_FILES += os30_audio_mixer_compact.vh
+endif
 
 # Variant-named bitstream.  Deployed cores ship os25.rbf_r / os30.rbf_r
 # (the name IS the variant token, and the core.json "filename" matches),
@@ -367,7 +413,8 @@ BITSTREAM ?= $(VARIANT)
 # winner back into it.  Set one by hand by editing the file.
 # A variant profile with its own netlist names its own file.
 SEED_FILE ?= seeds/$(VARIANT).seed
-SEED      := $(strip $(shell cat $(SEED_FILE) 2>/dev/null))
+SEED_INPUT := $(or $(wildcard $(SEED_FILE)),$(AUDIO_PARENT_SEED),$(SEED_FILE))
+SEED      := $(strip $(shell cat $(SEED_INPUT) 2>/dev/null))
 
 # Generate the per-variant project: rewrite every source path in the master
 # ap_core.qsf to absolute (so the deeper bld/ dir resolves them), append the
@@ -376,7 +423,7 @@ SEED      := $(strip $(shell cat $(SEED_FILE) 2>/dev/null))
 # (variants/<v>.mk) or the build config (Makefile: QPROCS) change — so `make
 # build` after a sweep or a variant edit actually picks up the new seed /
 # macros and the pinned processor count instead of reusing a stale qsf.
-$(BDIR)/ap_core.qsf: ap_core.qsf ap_core.qpf $(SEED_FILE) variants/$(VARIANT).mk $(VARIANT_QSF) $(VARIANT_SOURCE_MAP) Makefile | $(VEXII_OUT)
+$(BDIR)/ap_core.qsf: ap_core.qsf ap_core.qpf $(SEED_INPUT) variants/$(VARIANT).mk $(VARIANT_QSF) $(VARIANT_SOURCE_MAP) Makefile | $(PROJECT_CPU)
 	@mkdir -p $(QOUT)
 	@awk -v base="$(CURDIR)" '\
 	  FILENAME ~ /\.sources$$/ { \
@@ -398,7 +445,7 @@ $(BDIR)/ap_core.qsf: ap_core.qsf ap_core.qpf $(SEED_FILE) variants/$(VARIANT).mk
 	@# `grep VERILOG_FILE bld/<job>/ap_core.qsf` shows exactly which CPU
 	@# is being fit, with no preprocessor-macro indirection.  Mirrors how
 	@# mister's qsf names its netlist directly.
-	@echo "set_global_assignment -name VERILOG_FILE $(abspath $(VEXII_OUT))" >> $(BDIR)/ap_core.qsf.tmp
+	@echo "set_global_assignment -name VERILOG_FILE $(abspath $(PROJECT_CPU))" >> $(BDIR)/ap_core.qsf.tmp
 	@for m in $(VARIANT_DEFS); do echo "set_global_assignment -name VERILOG_MACRO $$m" >> $(BDIR)/ap_core.qsf.tmp; done
 	@echo "set_global_assignment -name SEED $(SEED)" >> $(BDIR)/ap_core.qsf.tmp
 	@# Pin the fitter's processor count so a single build and every parallel sweep
@@ -442,7 +489,7 @@ compile: build
 #   docker build -t openfpgaos-quartus tools/docker/   (tools/docker/Dockerfile)
 # Outputs land in $(BDIR) (its own db/ + output_files/), fully isolated per job,
 # with the VERILOG_MACROs + SEED baked into $(BDIR)/ap_core.qsf.
-build: $(VEXII_OUT) bootloader $(BDIR)/ap_core.qsf
+build: $(PROJECT_CPU) bootloader $(BDIR)/ap_core.qsf
 	@test -n "$(SEED)" || { printf "$(C_ERR)[fpga] No seed stored for VARIANT=$(VARIANT) — expected $(SEED_FILE)$(C_RESET)\n"; exit 1; }
 	@# Seed/netlist pairing guard: a stored seed is only meaningful on the
 	@# exact netlist it was swept on — ANY RTL delta reshuffles placement
@@ -636,48 +683,13 @@ report:
 timing:
 	@test -f $(QOUT)/$(PROJECT).sta.rpt || { printf "$(C_ERR)[timing] no STA report in $(QOUT) — run 'make build VARIANT=$(VARIANT)' first$(C_RESET)\n"; exit 1; }
 	@printf "$(C_HEAD)Timing report$(C_RESET) $(C_DIM)(target=$(TARGET) variant=$(VARIANT) job=$(JOB) — $(QOUT))$(C_RESET)\n"
-	@printf "$(C_HEAD)Fmax Summary (Slow 85°C):$(C_RESET)\n"
-	@printf "  %-12s %-12s %s\n" "Achieved" "Target" "Clock"
-	@printf "  %-12s %-12s %s\n" "--------" "------" "-----"
-	@grep -E "^\; [0-9]" $(QOUT)/$(PROJECT).sta.rpt 2>/dev/null | head -6 | while IFS=';' read _ fmax rfmax clock _rest; do \
-		fmax=$$(echo "$$fmax" | xargs); \
-		clock=$$(echo "$$clock" | xargs); \
-		short=$$(echo "$$clock" | sed 's/.*mp_ram.*general\[\([0-9]\)\].*/ram_out\1/' | sed 's/.*mp1.*general\[\([0-9]\)\].*/pll_out\1/' | sed 's/.*bridge_spiclk/spi/' | sed 's/.*clk_74a/clk_74a/'); \
-		case "$$short" in \
-			ram_out[0-2]) target="100.00 MHz" ;; \
-			pll_out[01])  target="12.29 MHz" ;; \
-			pll_out2)     target="49.15 MHz" ;; \
-			pll_out[34])  target="12.57 MHz" ;; \
-			clk_74a|spi)  target="74.25 MHz" ;; \
-			*)            target="—" ;; \
-		esac; \
-		printf "  %-12s %-12s %s\n" "$$fmax" "$$target" "$$short"; \
-	done
-	@echo ""
-	@printf "$(C_HEAD)Setup Slack (Slow 85°C, worst per clock):$(C_RESET)\n"
-	@grep -A20 "Slow 1100mV 85C Model Setup Summary" $(QOUT)/$(PROJECT).sta.rpt 2>/dev/null \
-		| grep "^;" | grep -E "\-?[0-9]+\.[0-9]+" \
-		| awk -F';' '{ \
-			clock=$$2; gsub(/^[ \t]+|[ \t]+$$/, "", clock); \
-			slack=$$3; gsub(/^[ \t]+|[ \t]+$$/, "", slack); \
-			tns=$$4; gsub(/^[ \t]+|[ \t]+$$/, "", tns); \
-			if (!(clock in seen) || slack+0 < seen[clock]+0) { seen[clock]=slack; tns_map[clock]=tns; } \
-		} END { \
-			for (c in seen) print seen[c], tns_map[c], c; \
-		}' | sort -n | while read slack tns clock; do \
-		short=$$(echo "$$clock" | sed 's/.*mp_ram.*general\[\([0-9]\)\].*/ram_out\1/' | sed 's/.*mp1.*general\[\([0-9]\)\].*/pll_out\1/' | sed 's/.*bridge_spiclk/spi/' | sed 's/.*clk_74a/clk_74a/' | sed 's/.*cram0_clk_pin/cram0/' | sed 's/.*dram_clk_pin/dram/'); \
-		if echo "$$slack" | grep -q "^-"; then \
-			printf "  $(C_ERR)%-10s$(C_RESET) TNS %-12s %s\n" "$$slack" "$$tns" "$$short"; \
-		else \
-			printf "  $(C_OK)%-10s$(C_RESET) TNS %-12s %s\n" "$$slack" "$$tns" "$$short"; \
-		fi; \
-	done
+	@python3 $(TOOLS_DIR)/pocket_timing.py "$(QOUT)/$(PROJECT).sta.rpt"
 
 # ── Build summary ────────────────────────────────────────────────────
 summary:
 	@echo ""
 	@printf "$(C_HEAD)Build Summary$(C_RESET)\n"
-	@test -f $(VEXII_OUT) \
+	@test -f $(PROJECT_CPU) \
 		&& printf "  $(C_OK)[x]$(C_RESET) CPU generated\n" \
 		|| printf "  $(C_DIM)[ ] CPU$(C_RESET)\n"
 	@test -f $(FW_DIR)/bld/pocket/firmware.mif \
@@ -709,12 +721,12 @@ SWEEP_MIN ?= 1
 SWEEP_MAX ?= 30
 
 # MAXJOBS-wide parallel container seed search for the selected VARIANT.  Each
-# seed fits in its own isolated container + bld/<variant>-s<seed>/ dir, so the
+# seed fits in its own isolated container + bld/<job>-s<seed>/ dir, so the
 # sweep runs $(MAXJOBS) fits at once; the winner is written into the variant's
 # stored seed file (seeds/<variant>.seed) so the next `make build VARIANT=<v>`
 # uses it.  E.g. `make sweep VARIANT=os30 SWEEP_MIN=1 SWEEP_MAX=12 MAXJOBS=4`.
 sweep:
-	@MAXJOBS=$(MAXJOBS) VARIANT=$(VARIANT) PROJECT=$(PROJECT) \
+	@MAXJOBS=$(MAXJOBS) VARIANT=$(VARIANT) SWEEP_JOB="$(JOB)" PROJECT=$(PROJECT) \
 		CLOCK_RE='mp_ram.*general\[0\]' SEED_FILE="$(CURDIR)/$(SEED_FILE)" \
 		TARGET_DIR="$(CURDIR)" \
 		NETLIST_EXTRA_FILES='$(NETLIST_EXTRA_FILES)' \

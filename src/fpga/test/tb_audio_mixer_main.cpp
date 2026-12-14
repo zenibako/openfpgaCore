@@ -42,11 +42,13 @@
 #define CTRL_STEREO  2u
 #define CTRL_LOOP    4u
 #define CTRL_STREAM  8u
+#define CTRL_BANK   16u
 
 static Vtb_audio_mixer *dut;
 static vluint64_t        sim_time;
 static int               passes;
 static int               fails;
+static bool              force_bank;
 static bool report_perf = std::getenv("AUDIO_PERF_REPORT") != nullptr;
 static uint64_t sample_trace = 14695981039346656037ull;
 static unsigned sample_count = 0;
@@ -69,6 +71,8 @@ static void tick(int n = 1) {
 
 static void reset_inputs(void) {
     dut->voice_wr             = 0;
+    dut->fail_fill            = 0;
+    dut->stall_address        = 0;
     dut->stall_sdram          = 0;
     dut->sdram_latency        = 0;
     dut->mister_output_enable = 0;
@@ -87,8 +91,9 @@ static void reset_inputs(void) {
     dut->irq_clear            = 0;
 }
 
-static void reset_dut(void) {
+static void reset_dut(bool hold = false) {
     reset_inputs();
+    dut->hold_mixer = hold;
     dut->reset_n = 0;
     tick(20);
     dut->reset_n = 1;
@@ -119,6 +124,8 @@ static int abs_i16(int v) {
 
 // One-cycle pulse on voice_wr with the given field/voice/data.
 static void mmio_voice_write(int voice, int field, uint32_t data) {
+    if (force_bank && field == VTBL_CTRL && (data & CTRL_ACTIVE))
+        data |= CTRL_BANK;
     dut->voice_sel   = voice;
     dut->voice_field = field;
     dut->voice_wdata = data;
@@ -863,13 +870,11 @@ static void test_rearm_phase_sweep() {
             mmio_voice_write(0, VTBL_VOL_LR, 0x8080);
             mmio_voice_write(0, VTBL_CTRL, CTRL_ACTIVE);
             int timeout = 0;
-            auto *tb = dut->rootp->tb_audio_mixer;
-            while ((tb->__PVT__dut__DOT__cur_voice != 0 ||
-                    tb->__PVT__dut__DOT__state != 3) && timeout++ < 5000) tick();
+            while ((dut->read_voice != 0 || dut->mixer_state != 3) && timeout++ < 5000) tick();
             if (timeout >= 5000) { ++errors; continue; }
             tick(offset);
-            if (tb->__PVT__dut__DOT__cur_voice == 0)
-                states |= uint64_t(1) << tb->__PVT__dut__DOT__state;
+            if (dut->read_voice == 0)
+                states |= uint64_t(1) << dut->mixer_state;
 
             mmio_voice_write(0, VTBL_CTRL, 0);
             dut->irq_clear = 1; dut->irq_clear_wr = 1; tick();
@@ -1005,6 +1010,8 @@ static void measure_throughput() {
     }
 }
 
+#include "tb_audio_mixer_bank.h"
+
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
     dut = new Vtb_audio_mixer;
@@ -1015,6 +1022,10 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    const bool bank = argc == 3 && std::strcmp(argv[1], "--bank-check") == 0;
+    const bool reference = argc == 3 && std::strcmp(argv[1], "--bank-reference") == 0;
+    // Also exercise the existing queue, rearm and stream tests with CTRL[4].
+    force_bank = bank;
     printf("=== Audio mixer (audio_mixer.v v3) Test Suite ===\n\n");
 
     reset_dut();
@@ -1050,6 +1061,10 @@ int main(int argc, char **argv) {
     test_rearm_phase_sweep();
     test_mister_paced_mixer();
     test_mutable_fields_all_voices();
+    if (bank || reference) {
+        force_bank = false;
+        test_audio_bank(bank, argv[2]);
+    }
     // Compare both PCM values and their exact emission cycles across builds.
     if (report_perf) printf("PERF audio samples %u trace %016llx\n", sample_count,
                             (unsigned long long)sample_trace);

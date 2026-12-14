@@ -12,6 +12,12 @@
 
 `default_nettype none
 
+`ifdef OS30_GUARD_FIRST_FETCH
+`define LCD_GUARD_FIRST_FETCH
+`elsif POCKET_GUARD_FIRST_FETCH
+`define LCD_GUARD_FIRST_FETCH
+`endif
+
 module video_CRT_scanout_indexed_BRAM #(
     // Analogizer raster machinery: the dedicated 240p/15.75 kHz analog
     // raster + 480p mirror, its private 2048x32 line cache, the dedicated
@@ -62,12 +68,19 @@ module video_CRT_scanout_indexed_BRAM #(
 ) (
     // Video clock domain (12.288 MHz)
     input wire clk_video,
+`ifdef POCKET_LCD_PHASE
+    input wire lcd_pixel_ce,
+`endif
     input wire reset_n,
 
     // Video timing inputs (active high)
     input wire [9:0] x_count,
     input wire [9:0] y_count,
     input wire line_start,          // Pulses at start of each line (x_count == 0)
+
+`ifdef LCD_GUARD_FIRST_FETCH
+    output reg lcd_before_first_fetch,
+`endif
 
     // Pixel output (RGB888)
     output reg [23:0] pixel_color,
@@ -216,6 +229,18 @@ module video_CRT_scanout_indexed_BRAM #(
         ((VID_V_CENTER_HEIGHT - out_height_safe) >> 1) : 10'd0;
     wire [10:0] vid_v_fetch_start =
         {1'b0, VID_V_FETCH_BASE} + {1'b0, vid_v_center_offset};
+`ifdef LCD_GUARD_FIRST_FETCH
+    // Use the same frame-locked height as the LCD fetch engine. A scaler
+    // change during scanout must never reopen the swap window. Register
+    // the level before the CPU synchronizer. On Pocket, line_start is
+    // registered, so the level falls one video clock before the request.
+    always @(posedge clk_video or negedge reset_n) begin
+        if (!reset_n)
+            lcd_before_first_fetch <= 1'b0;
+        else
+            lcd_before_first_fetch <= {1'b0, y_count} < vid_v_fetch_start;
+    end
+`endif
     wire [10:0] vid_v_active_start =
         {1'b0, VID_V_ACTIVE_BASE} + {1'b0, vid_v_center_offset};
     wire [10:0] vid_h_active_end =
@@ -597,12 +622,14 @@ module video_CRT_scanout_indexed_BRAM #(
 
     reg [9:0] lcd_src_x_scan;
     reg [10:0] lcd_x_acc;
+`ifndef POCKET_LCD_PHASE
     // Previous-cycle x_count (clk_analog domain) so the LCD line-buffer read is
     // issued once per clk_vid pixel (now 24.576 MHz) instead of per analog_ce_pix
     // (12.288 MHz). clk_vid:clk_analog is mesochronous 1:2 from one PLL VCO, so
     // x_count is stable for 2 clk_analog cycles and this edge-detect yields a
     // clean 24.576 MHz LCD pixel strobe aligned to x_count.
     reg [9:0] lcd_x_count_prev;
+`endif
     // LCD horizontal-scaler arithmetic shares one cone with the analog
     // scaler — see "Shared horizontal scaler cone" below the issue_*
     // selects.
@@ -791,7 +818,11 @@ module video_CRT_scanout_indexed_BRAM #(
     // One LCD line-buffer read per new x_count value = one per clk_vid pixel
     // (24.576 MHz). Was analog_ce_pix (12.288 MHz), which matched clk_vid only
     // when clk_vid was 12.288; at 24.576 that produced half the pixels.
+`ifdef POCKET_LCD_PHASE
+    wire issue_lcd_read = lcd_pixel_ce;
+`else
     wire issue_lcd_read = (x_count != lcd_x_count_prev);
+`endif
     // 480p: two analog reads per 12.288 MHz window (phases 1 and 3) ->
     // 24.576 MHz pixel advance -> 31.5 kHz line. 240p: one read (phase 1) ->
     // 12.288 MHz advance -> 15.75 kHz line.
@@ -979,7 +1010,9 @@ module video_CRT_scanout_indexed_BRAM #(
             analog_x_acc <= 11'd0;
             lcd_src_x_scan <= 10'd0;
             lcd_x_acc <= 11'd0;
+`ifndef POCKET_LCD_PHASE
             lcd_x_count_prev <= 10'd0;
+`endif
             analog_fetch_request <= 1'b0;
             analog_fetch_line <= 10'd0;
             analog_fetch_src <= 10'd0;
@@ -1020,7 +1053,9 @@ module video_CRT_scanout_indexed_BRAM #(
             // shared read-slot schedule (issue_analog_read derives from it),
             // and folding it without the analog raster saves nothing — the
             // gated issue_analog_read already kills its consumers.
+`ifndef POCKET_LCD_PHASE
             lcd_x_count_prev <= x_count;
+`endif
             if (analog_ce_pix)
                 analog_mux_phase <= 2'd1;
             else
@@ -1441,3 +1476,7 @@ module video_CRT_scanout_indexed_BRAM #(
     end
 
 endmodule
+
+`ifdef LCD_GUARD_FIRST_FETCH
+`undef LCD_GUARD_FIRST_FETCH
+`endif

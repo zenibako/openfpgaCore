@@ -33,11 +33,29 @@ DEFS := INCLUDE_ANALOGIZER INCLUDE_HW_MIXER INCLUDE_TRANSLUC \
 # 19 -0.098 ns). The limit is one path inside the dual-issue CPU (lane 1
 # SRC1 -> lane 0 SRC2). Tightening the clock by 0.15 ns for the fitter only
 # made seeds 29-36 worse (mean -0.43 -> -0.56 ns).
-# Fork (2026-12-10, Chandler's choice): os20 stays at 100 MHz, so
-# INCLUDE_CLK95 is not set. The seed is the fork's last 100 MHz seed and
-# is provisional until re-swept with INCLUDE_SAVESTATE and the 128 KB D$.
-# DEFS += INCLUDE_CLK95
+DEFS += INCLUDE_CLK95
+
+# Opt-in 95 MHz profile. Keep the release CPU, seed and output intact.
+# Seed 59 is a timing reference only. With MIF 341436a3 and QPROCS=4,
+# setup slack is -0.282 ns and hold slack is +0.009 ns. Do not ship.
+#   make build VARIANT=os20 OS20_OPTIMIZED=1
+# The 1.0 Pocket image adds the cached mixer: seed 77
+# (seeds/os20-optimized-audio.seed) passes all 128 checks, setup +0.028 ns,
+# hold +0.025 ns. 1 of 77 seeds closed (seed 50 met setup but not hold).
+#   make build VARIANT=os20 OS20_OPTIMIZED=1 AUDIO_BANK=1 QPROCS=4
+ifeq ($(OS20_OPTIMIZED),1)
+DEFS += POCKET_GUARD_FIRST_FETCH POCKET_LCD_PHASE POCKET_TEX_TIMING
+# Accumulate masked writes into complete SDRAM bursts, retaining late B.
+# Use the linear combiner flush to avoid the 256-bit dirty bitmap.
+DEFS += INCLUDE_GPU_MASKED_GATHER INCLUDE_SDRAM_MASKED_BURSTS INCLUDE_SDRAM_WHOLE_BURSTS
+DEFS += INCLUDE_SDRAM_WQ_MLAB INCLUDE_CPU_WRQ_MLAB
+CPU_TIMING_PATCH := $(VEXII_DIR)/../os20-timing.patch
+TIMING_CPU_IN_SHA := f392060fabe8531dc94bc79e1c94ea204fa7f9a16cbeda42b269497d0b3ce9ad
+TIMING_CPU_OUT_SHA := 0db2d36e6ed905c5618ee9d42ad86efd1175e1e56c75bd0eb363ed529222fe6d
+endif
 
 # Fork addition: INCLUDE_SAVESTATE (APF save states / sleep) on top of
 # upstream's os20 module list. The committed seed was ranked upstream
-# without it; re-sweep before shipping.
+# without it; re-sweep before shipping. The OPTIMIZED profiles need the
+# CPU generated from VexiiRiscv 81842b2, which upstream has not published
+# (fork pins 580b76c, issue #22), so the fork builds the standard profile.

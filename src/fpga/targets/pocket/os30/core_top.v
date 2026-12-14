@@ -3157,6 +3157,20 @@ assign video_hs = vidout_hs;
     wire gc_gpu_behind;
 `endif
     axi_sdram_arbiter #(
+`ifdef OS30_TRIAL_BURSTS
+`ifdef OS30_CPU_FAIR4
+        // A coalesced write can hold the bus for eight GPU beats. Bound
+        // CPU waits to four competing grants when the command ring is
+        // backed up. The short-ring path still allows at most one.
+        // Opt-in: with it the optimized os30 missed 95 MHz setup by
+        // 0.24-0.37 ns (seeds 14 and 11); the 1.0 image (seed 46, passes)
+        // keeps the default threshold of eight.
+        .CPU_FAIR_THRESHOLD(4),
+`endif
+        // Preserve the physical write-completion path. Each byte enable
+        // travels with its beat, including holes in dirty cache lines.
+        .GPU_WQ_MASKED_MERGE(1), .GPU_WQ_WHOLE_BURST(1),
+`endif
         .GPU_WRITE_QUEUE_DEPTH(`ifdef INCLUDE_GPU_WQ16 16 `else 8 `endif),
 `ifdef OS30_SDRAM_BRIDGED
         .BUFFERED_SLAVE(1'b1)
@@ -3490,6 +3504,9 @@ assign video_hs = vidout_hs;
         // last two source columns are missing.
         ,.LCD_H_READ_LEAD(10'd2)
     ) scanout (
+`ifdef OS30_GUARD_FIRST_FETCH
+        .lcd_before_first_fetch(early_vblank_safe_vid),
+`endif
         .fetch_diag(scanout_fetch_diag),
         .clk_video(clk_vid),
         .reset_n(reset_n_vid),
@@ -3565,7 +3582,9 @@ assign video_hs = vidout_hs;
         .pal_busy(cpu_pal_busy)
     );
 
+`ifndef OS30_GUARD_FIRST_FETCH
     assign early_vblank_safe_vid = (y_count < crt_v_active_start);
+`endif
 
 always @(posedge clk_vid or negedge reset_n_vid) begin
 

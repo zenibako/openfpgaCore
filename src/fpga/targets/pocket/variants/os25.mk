@@ -106,7 +106,26 @@ DEFS := INCLUDE_ANALOGIZER INCLUDE_HW_MIXER INCLUDE_TRANSLUC \
 # clock or corner; 15,774 ALMs, 299 M10K, 28 DSP. It is the only seed of
 # the 24 that closes (next: seed 16 -0.022 ns, seed 5 -0.078 ns; mean
 # -0.40 ns, 2 fail hold), so re-sweep whenever os25 logic changes.
-# Fork (2026-12-10, Chandler's choice): os25 stays at 100 MHz, so
-# INCLUDE_CLK95 is not set. The seed is the fork's last 100 MHz seed and
-# is provisional until re-swept with INCLUDE_SAVESTATE.
-# DEFS += INCLUDE_CLK95
+DEFS += INCLUDE_CLK95
+
+# Opt-in 95 MHz profile. Keep the release CPU, seed and output intact.
+# Seed 12 is a timing reference only. With MIF 341436a3 and QPROCS=4,
+# setup slack is -0.280 ns and hold slack is +0.017 ns. Do not ship.
+#   make build VARIANT=os25 OS25_OPTIMIZED=1
+# The optimized profile also takes the fitter-only physical synthesis in
+# pocket-speed.qsf. The 1.0 Pocket image adds the cached mixer: seed 14
+# (seeds/os25-optimized-audio.seed), setup +0.115 ns, hold +0.025 ns.
+#   make build VARIANT=os25 OS25_OPTIMIZED=1 AUDIO_BANK=1 QPROCS=4
+ifeq ($(OS25_OPTIMIZED),1)
+PROFILE_QSF ?= variants/pocket-speed.qsf
+DEFS += POCKET_GUARD_FIRST_FETCH POCKET_LCD_PHASE POCKET_TEX_TIMING
+# Allow a second masked burst to queue while the first drains.
+DEFS += INCLUDE_GPU_WQ16 POCKET_GPU_DRAIN_AT_6
+CPU_TIMING_PATCH := $(VEXII_DIR)/../os25-timing.patch
+TIMING_CPU_IN_SHA := 96f23aa411026595a9d97174bb26ae61a744c3c720c6cb556048fce44d594922
+TIMING_CPU_OUT_SHA := 8ebb9faf1c0cf73a8f6154f7a317142a91fcd4cca3b77d7b18d61214245c8ad1
+endif
+
+# Fork: INCLUDE_SAVESTATE is in the module list above; the committed seed
+# was ranked upstream without it, so re-sweep before shipping. The
+# OPTIMIZED profile needs VexiiRiscv 81842b2 (unpublished, issue #22).

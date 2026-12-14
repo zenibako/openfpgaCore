@@ -12,10 +12,9 @@
  * The ring lives in a persistent audio reservation (OF_TARGET_AUDIO_
  * STREAM_SIZE bytes) carved by mixer.c before the app starts.
  *
- * Cache discipline: audio_ring uses the UNCACHED SDRAM alias.  Each
- * CPU store goes straight through p_axi to SDRAM and stalls on its AXI
- * B-response, so by the time of_audio_write() returns, the sample is
- * visible to the HW mixer's next fetch.  Cached writes + cbo.clean
+ * Cache discipline: audio_ring uses the UNCACHED SDRAM alias.  The CPU
+ * shim can post stores, but drains them in order, so the WPTR update
+ * cannot pass the PCM stores.  Cached writes + cbo.clean
  * (the natural-looking pattern) are not safe here: cbo.clean is
  * unreliable on this VexiiRiscv config, and even cbo.flush only
  * settles d_axi's write FIFO over millisecond timescales — too slow
@@ -56,8 +55,8 @@ _Static_assert((AUDIO_RING_PAIRS & (AUDIO_RING_PAIRS - 1)) == 0,
  * for why).  HW mixer's AXI master sees the same physical SDRAM
  * regardless of which CPU alias we write through.  Addressed as one
  * 32-bit word per stereo pair ({hi=R, lo=L} little-endian — the same
- * memory image as adjacent L,R int16 stores) so each pair costs ONE
- * uncached store's B-response stall instead of two. */
+ * memory image as adjacent L,R int16 stores) so each pair costs one
+ * uncached store instead of two. */
 static volatile uint32_t *audio_ring;
 static uint32_t audio_write_idx;        /* next stereo pair to fill (mod AUDIO_RING_PAIRS) */
 static int      audio_voice_active;
@@ -71,7 +70,7 @@ static inline void ensure_audio_ring(void)
         /* One-time zero at first use.  Re-zeroing on every init/stop is
          * unnecessary under stream mode (the voice never fetches at or
          * past WPTR, so stale contents are unreachable) and would cost
-         * AUDIO_RING_PAIRS B-response-stalled stores (~tens of ms) per call. */
+         * AUDIO_RING_PAIRS uncached stores per call. */
         for (int i = 0; i < AUDIO_RING_PAIRS; i++) audio_ring[i] = 0;
     }
 }
@@ -86,19 +85,26 @@ static inline uint32_t ring_read_pos(void)
 
 static void configure_stream_voice(uint32_t rate_fp16)
 {
+    /* Stop before changing any fields, including on a live rate change.
+     * POS readback on existing bitstreams updates only on playback advance.
+     * Resetting the producer to zero while a starved voice still reports
+     * its previous position can make an empty ring appear full indefinitely.
+     * Start both ends at the stopped cursor instead. */
+    MIX_VOICE_CTRL(AUDIO_VOICE) = 0;
     ensure_audio_ring();
+    audio_write_idx = ring_read_pos();
     MIX_VOICE_ADDR(AUDIO_VOICE)       = of_mixer_stream_base();
     MIX_VOICE_LEN(AUDIO_VOICE)        = AUDIO_RING_PAIRS;
     MIX_VOICE_RATE(AUDIO_VOICE)       = rate_fp16;
-    MIX_VOICE_POS_WR(AUDIO_VOICE)     = 0;
+    MIX_VOICE_POS_WR(AUDIO_VOICE)     = audio_write_idx;
     MIX_VOICE_LOOP_START(AUDIO_VOICE) = 0;
     MIX_VOICE_LOOP_END(AUDIO_VOICE)   = AUDIO_RING_PAIRS;
-    /* Stream mode: start empty (WPTR == pos == 0) — the voice holds in
+    /* Stream mode: start empty (WPTR == pos) — the voice holds in
      * silence until the first of_audio_write publishes data, instead of
      * playing whatever the ring held.  VOL_RATE=4 gives the ~1.3 ms ramp
      * the hardware uses to fade out just before a starved hold and back
      * in on resume (also declicks app volume writes). */
-    MIX_VOICE_WPTR(AUDIO_VOICE)       = 0;
+    MIX_VOICE_WPTR(AUDIO_VOICE)       = audio_write_idx;
     MIX_VOICE_VOL_LR(AUDIO_VOICE)     = 0xFFFFu;      /* full-scale L+R */
     MIX_VOICE_VOL_TARGET(AUDIO_VOICE) = 0xFFFFu;
     /* The raw VOL_TARGET write above bypasses mixer.c's dedupe shadow;
@@ -138,7 +144,6 @@ static inline uint32_t ring_room_pairs(void)
 int of_audio_write(const int16_t *samples, int count)
 {
     if (!samples || count <= 0) return 0;
-    ensure_audio_ring();
 
     if (!audio_voice_active) configure_stream_voice(0x10000u);
 
@@ -146,20 +151,34 @@ int of_audio_write(const int16_t *samples, int count)
     if ((uint32_t)count > room) count = (int)room;
     if (count <= 0) return 0;
 
-    /* Uncached writes — visible to the HW mixer immediately on each
-     * store's B-response.  No post-write flush needed. */
+    /* Split only at ring wrap.  On little-endian RV32 an aligned stereo
+     * pair is already one packed word.  Copy via memcpy to avoid aliasing
+     * int16_t through a uint32_t pointer.  Halfword-aligned buffers remain
+     * valid too, without requiring misaligned word loads on the CPU. */
     uint32_t idx = audio_write_idx;
-    for (int i = 0; i < count; i++) {
-        audio_ring[idx] = ((uint32_t)(uint16_t)samples[i * 2 + 1] << 16)  /* R */
-                        | (uint16_t)samples[i * 2];                       /* L */
-        idx = (idx + 1) & (AUDIO_RING_PAIRS - 1);
-    }
+    uint32_t remaining = (uint32_t)count;
+    do {
+        uint32_t span = AUDIO_RING_PAIRS - idx;
+        if (span > remaining) span = remaining;
+        volatile uint32_t *dst = audio_ring + idx;
+        if (((uintptr_t)samples & 3u) == 0) {
+            const int16_t *src = __builtin_assume_aligned(samples, 4);
+            for (uint32_t i = 0; i < span; i++) {
+                uint32_t pair;
+                __builtin_memcpy(&pair, src + 2 * i, sizeof(pair));
+                dst[i] = pair;
+            }
+        } else {
+            for (uint32_t i = 0; i < span; i++)
+                dst[i] = ((uint32_t)(uint16_t)samples[2 * i + 1] << 16)
+                       | (uint16_t)samples[2 * i];
+        }
+        samples += span * 2;
+        remaining -= span;
+        idx = (idx + span) & (AUDIO_RING_PAIRS - 1);
+    } while (remaining);
     audio_write_idx = idx;
-    /* Publish the new frontier to the stream voice.  Ordering is free:
-     * every data store above is uncached and stalled on its B-response,
-     * so the samples are in SDRAM before this MMIO store issues.  The
-     * voice never reads at/past WPTR, which is what makes a stalled
-     * producer yield silence-and-hold instead of a stale replay loop. */
+    /* Publish both spans together through the same ordered store queue. */
     MIX_VOICE_WPTR(AUDIO_VOICE) = idx;
     return count;
 }
@@ -174,13 +193,11 @@ int of_audio_get_free(void)
 int of_audio_stream_open(int sample_rate)
 {
     if (sample_rate <= 0) return -1;
-    ensure_audio_ring();
     uint32_t rate = ((uint64_t)sample_rate << 16) / 48000;
     /* Stream mode's hold floor (4 pairs of backlog) is sized for rates
      * up to 2.0 — clamp so a fast source can't step past the floor
      * (sources above 96 kHz play pitch-shifted; none exist today). */
     if (rate > 0x20000u) rate = 0x20000u;
-    audio_write_idx = 0;
     configure_stream_voice(rate);
     return 0;
 }

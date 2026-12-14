@@ -1,0 +1,6 @@
+# os30 Half-Life profile at 95 MHz, OS30_HALFLIFE_CLK95_SPEED=2: appended after
+# os30-halflife-clk95.qsf. The fitter's high-performance effort and register
+# duplication from os30-clk95.qsf, without its SPEED synthesis (which takes the
+# profile to about 17,950 of 18,480 ALMs).
+set_global_assignment -name OPTIMIZATION_MODE "HIGH PERFORMANCE EFFORT"
+set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_DUPLICATION ON
