@@ -1,0 +1,6 @@
+Source: https://github.com/nayuki/QR-Code-generator (c/), fetched 2026-11-12, unmodified
+(same copy as zenibako/butterscotch-pocket vendor/qrcodegen).
+
+qrcodegen_impl.h is upstream's qrcodegen.c under another name: ports stage the
+SDK's headers only, so the implementation travels as a header. of_qr.h includes
+it once, in the file that defines OF_QR_IMPLEMENTATION.
