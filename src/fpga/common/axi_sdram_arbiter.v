@@ -260,7 +260,13 @@ wire audio_pending = m3_arvalid;
 // clears and cache writebacks. Slots still retire on the downstream B;
 // capacity does not change the burst limit or completion semantics.
 localparam GPU_WQ_DEPTH = GPU_WRITE_QUEUE_DEPTH;
+`ifdef POCKET_GPU_DRAIN_AT_6
+// os25 keeps the eight-entry queue's drain policy even with room for
+// two bursts. A lone eight-word write must not wait behind four reads.
+localparam GPU_WQ_HIGH_WATERMARK = 6;
+`else
 localparam GPU_WQ_HIGH_WATERMARK = GPU_WQ_DEPTH - 2;
+`endif
 localparam GPU_WQ_PTR_W = $clog2(GPU_WQ_DEPTH);
 
 `ifdef INCLUDE_SDRAM_WQ_MLAB

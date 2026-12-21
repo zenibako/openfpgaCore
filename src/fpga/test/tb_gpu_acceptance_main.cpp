@@ -5287,7 +5287,8 @@ static void test_flip_no_writes_pulses_immediately() {
 
     int swap_count = 0;
     int swap_idx   = -1;
-    for (int t = 0; t < 1000; t++) {
+    // The render cache walks every line slot (1,024 cycles) before a flip.
+    for (int t = 0; t < 4000; t++) {
         tb->eval();
         if (tb->gpu_swap_req) {
             if (swap_count == 0) swap_idx = tb->gpu_swap_idx;
@@ -10316,6 +10317,11 @@ static void test_portb_starve_distinct_cache_line_wall() {
 }
 
 #ifdef GPU_TEST_TRUECOLOR
+// The Half-Life profile drains the legacy 0x4B packet. The focused test
+// keeps the same pixel oracles but requests full-bright RGB565 via 0x4E.
+static bool os30_blend_only;
+static void emit_blend_tri(const int16_t vx[3], const int16_t vy[3]);
+
 // Truecolor constant-alpha src-over blend (OF_GPU_SPAN_BLEND).  Preload the FB
 // with dst, draw a blue-texel truecolor tri (light=63 -> src=texel) with blend
 // at const_alpha, read back the interior pixel (20,20).
@@ -10338,13 +10344,10 @@ static uint16_t tc_blend_one(uint16_t dst565, uint16_t texel565, uint8_t alpha) 
     p.z_mode = 0;                                          // no depth test
     p.const_alpha = alpha;
 
-    const int32_t Q = 1 << 16;
     int16_t vx[3] = { (int16_t)(10 * 16), (int16_t)(60 * 16), (int16_t)(10 * 16) };
     int16_t vy[3] = { 10, 10, 60 };
-    int32_t s[3] = {0,0,0}, t[3] = {0,0,0}, zi[3] = { Q, Q, Q };
-    uint8_t l[3] = { 63, 63, 63 };                         // full bright -> src = texel
     emit_set_tri_state_raw(p, 0, 320, 0, 200);
-    emit_draw_vert_tri_raw(vx, vy, s, t, zi, l);
+    emit_blend_tri(vx,vy);
     if (!submit_and_wait()) return 0xDEAD;
     return sdram_read_u16_le(FB_BASE_BYTE + 20u * 640u + 20u * 2u);
 }
@@ -10462,6 +10465,16 @@ static void emit_draw_vert_tri_rgb_raw(const int16_t vx[3], const int16_t vy[3],
     w[14]=(uint32_t)depth[0]; w[15]=(uint32_t)depth[1]; w[16]=(uint32_t)depth[2];
     ring_cmd(0x4E, (uint32_t)w.size());
     for (uint32_t x : w) ring_write(x);
+}
+static void emit_blend_tri(const int16_t vx[3], const int16_t vy[3]) {
+    const int32_t st[3] = {}, zi[3] = {65536,65536,65536};
+    if (os30_blend_only) {
+        const uint16_t white[3] = {0xffff,0xffff,0xffff};
+        emit_draw_vert_tri_rgb_raw(vx,vy,st,st,zi,white,zi);
+    } else {
+        const uint8_t light[3] = {63,63,63};
+        emit_draw_vert_tri_raw(vx,vy,st,st,zi,light);
+    }
 }
 // Independent affine-color oracle: vertex colors lie on R=x+2*y-24.
 // Fractional vertex coordinates must remain in the plane anchor. Snapping
@@ -10728,11 +10741,9 @@ static void test_truecolor_blend_same_pixel() {
     p.fb_major_step = 640; p.fb_minor_step = 2;
     p.tex_width = 1; p.tex_w_mask = p.tex_h_mask = 0;
     const int16_t vx[3] = {0,32*16,0}, vy[3] = {0,0,8};
-    const int32_t st[3] = {}, zi[3] = {65536,65536,65536};
-    const uint8_t light[3] = {63,63,63};
     p.fb_base = FB_ALT_BASE_BYTE;
     emit_set_tri_state_raw(p,0,320,0,200);
-    emit_draw_vert_tri_raw(vx,vy,st,st,zi,light);
+    emit_blend_tri(vx,vy);
     if (!submit_and_wait()) { check_fail("truecolor_blend_same_pixel","coverage timeout"); return; }
     int counts[8] = {}, total = 0;
     for (int y = 0; y < 8; ++y) for (int x = 0; x < 32; ++x)
@@ -10746,7 +10757,7 @@ static void test_truecolor_blend_same_pixel() {
             sdram_write_u16_le(FB_BASE_BYTE+y*640u+(1-half)*2u, sibling);
         }
         emit_set_tri_state_raw(p,0,320,0,200);
-        emit_draw_vert_tri_raw(vx,vy,st,st,zi,light);
+        emit_blend_tri(vx,vy);
         uint64_t start = sim_time;
         if (!submit_and_wait()) { check_fail("truecolor_blend_same_pixel","blend timeout"); return; }
         printf("  half=%d fragments=%d cycles=%llu\n",half,total,(unsigned long long)((sim_time-start)/2));
@@ -10801,15 +10812,12 @@ static void tcbf_tri(uint8_t alpha, int blend_on, int xoff) {
     p.z_mode = 0;
     p.const_alpha = alpha;
 
-    const int32_t Q = 1 << 16;
     /* Odd x0 so spans start mid-word; wide + tall to cross many words/rows. */
     int16_t vx[3] = { (int16_t)((5 + xoff) * 16), (int16_t)((75 + xoff) * 16),
                       (int16_t)((5 + xoff) * 16) };
     int16_t vy[3] = { 4, 4, 74 };
-    int32_t s[3] = {0,0,0}, t[3] = {0,0,0}, zi[3] = { Q, Q, Q };
-    uint8_t l[3] = { 63, 63, 63 };                        /* src = texel = white */
     emit_set_tri_state_raw(p, 0, 320, 0, 200);
-    emit_draw_vert_tri_raw(vx, vy, s, t, zi, l);
+    emit_blend_tri(vx,vy);
 }
 static void tcbf_draw(uint8_t alpha, int blend_on) {
     tcbf_setup();
@@ -10923,7 +10931,6 @@ static void tcbf_tri_at(uint8_t alpha, int blend_on,
     p.z_mode = 0;
     p.const_alpha = alpha;
     p.subpix_y     = tcbf_subpix ? 1 : 0;
-    const int32_t Q = 1 << 16;
     int16_t vx[3], vy[3];
     if (tcbf_subpix) {          /* caller passes Q12.4 for BOTH axes */
         vx[0] = (int16_t)x0; vx[1] = (int16_t)x1; vx[2] = (int16_t)x2;
@@ -10932,10 +10939,8 @@ static void tcbf_tri_at(uint8_t alpha, int blend_on,
         vx[0] = (int16_t)(x0 * 16); vx[1] = (int16_t)(x1 * 16); vx[2] = (int16_t)(x2 * 16);
         vy[0] = (int16_t)y0; vy[1] = (int16_t)y1; vy[2] = (int16_t)y2;
     }
-    int32_t s[3] = {0,0,0}, t[3] = {0,0,0}, zi[3] = { Q, Q, Q };
-    uint8_t l[3] = { 63, 63, 63 };
     emit_set_tri_state_raw(p, 0, 320, 0, 200);
-    emit_draw_vert_tri_raw(vx, vy, s, t, zi, l);
+    emit_blend_tri(vx,vy);
 }
 static void tcbf_scene_abut(int scenario, int blend_on) {
     tcbf_subpix = (scenario >= 3);
@@ -12030,17 +12035,11 @@ static void test_disabled_long_span_lists_drain() {
 #include "gpu_geometry.h"
 #endif
 
-int main(int argc, char **argv) {
-    Verilated::commandArgs(argc, argv);
-    Verilated::traceEverOn(false);
-    tb = new Vtb_gpu;
-    trace = nullptr;
+#ifdef GPU_TEST_TRUECOLOR
+#include "gpu_os30_blend.h"
+#endif
 
-    printf("=== GPU Acceptance Suite ===\n\n");
-    hard_reset();
-    printf("GPU initialized after hard reset (%lu cycles)\n\n",
-           (unsigned long)(sim_time / 2));
-
+static void run_acceptance_suite() {
     // ---- Standalone tests ----
     test_fence_no_writes();
     test_multi_fence_in_order();
@@ -12330,6 +12329,33 @@ int main(int argc, char **argv) {
 #ifdef GPU_TEST_GEOMETRY
     test_geometry();
 #endif
+}
+
+int main(int argc, char **argv) {
+    Verilated::commandArgs(argc, argv);
+    Verilated::traceEverOn(false);
+    tb = new Vtb_gpu;
+    trace = nullptr;
+
+    printf("=== GPU Acceptance Suite ===\n\n");
+    hard_reset();
+    printf("GPU initialized after hard reset (%lu cycles)\n\n",
+           (unsigned long)(sim_time / 2));
+
+#ifdef GPU_TEST_TRUECOLOR
+    const char *mode = Verilated::commandArgsPlusMatch("os30_blend");
+    os30_blend_only = mode && std::strcmp(mode, "+os30_blend") == 0;
+    if (os30_blend_only) {
+        test_truecolor_blend();
+        test_truecolor_blend_same_pixel();
+        test_truecolor_blend_full();
+        test_truecolor_blend_overlap();
+        test_truecolor_blend_abutting();
+        test_os30_alpha_and_reuse();
+    } else
+#endif
+    run_acceptance_suite();
+
     printf("\n=== Acceptance Results: %d passed, %d failed ===\n",
            pass_count, fail_count);
     printf("=== Total sim_time: %llu ===\n", (unsigned long long)sim_time);

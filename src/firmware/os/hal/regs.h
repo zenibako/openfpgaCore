@@ -385,7 +385,10 @@
 #define MIX_VOICE_ADDR(v)        MIX_VOICE_FIELD((v), 0)   /* W: absolute SDRAM byte address */
 #define MIX_VOICE_LEN(v)         MIX_VOICE_FIELD((v), 1)   /* W: sample count */
 #define MIX_VOICE_RATE(v)        MIX_VOICE_FIELD((v), 2)   /* W: Q16.16 playback rate */
-#define MIX_VOICE_CTRL(v)        MIX_VOICE_FIELD((v), 3)   /* W: [0]=active [1]=stereo [2]=loop [3]=stream */
+#define MIX_VOICE_CTRL(v)        MIX_VOICE_FIELD((v), 3)   /* W: [0]=active [1]=stereo [2]=loop [3]=stream [4]=immutable PCM */
+/* Optional cache hint for word-aligned immutable samples. Older hardware
+ * ignores it. Streams and mutable buffers must leave this bit clear. */
+#define MIX_VOICE_CTRL_IMMUTABLE (1u << 4)
 #define MIX_VOICE_POS_WR(v)      MIX_VOICE_FIELD((v), 4)   /* W: set pos_int (0 or jump) */
 #define MIX_VOICE_VOL_LR(v)      MIX_VOICE_FIELD((v), 6)   /* W: {vol_r[15:8], vol_l[7:0]} current */
 #define MIX_VOICE_LOOP_END(v)    MIX_VOICE_FIELD((v), 7)   /* W: loop_end sample index */

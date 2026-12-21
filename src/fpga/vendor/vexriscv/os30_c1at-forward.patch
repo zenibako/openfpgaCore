@@ -1,0 +1,109 @@
+--- a/VexiiRiscv_os30_c1a.v
++++ b/VexiiRiscv_os30_c1at.v
+@@ -7813,0 +7814,19 @@
++  // The RAM read enables use the same readiness conditions as the pipeline.
++  // Keep these endpoints local to avoid the wide stage-ready fanout.
++  (* keep *) wire os30_fetch_ram_free = !fetch_logic_ctrls_2_up_valid ||
++      !fetch_logic_ctrls_3_down_valid ||
++      (fetch_ready_allow && (fetch_ready_empty || os30_decode2_ready_free));
++  (* keep *) wire os30_fetch_ram_allow = fetch_ready_allow && os30_decode2_ready_allow;
++  (* keep *) wire os30_predict_ram_free = !when_CtrlLink_l191_1 &&
++      (!fetch_logic_ctrls_3_down_valid ||
++       (fetch_ready_allow && (fetch_ready_empty || os30_decode2_ready_free)));
++  (* keep *) wire os30_predict_ram_allow = !when_CtrlLink_l191_1 &&
++      fetch_ready_allow && os30_decode2_ready_allow;
++  (* keep *) wire os30_fetch_ram_enable = os30_fetch_ram_free ||
++      (os30_fetch_ram_allow && !DispatchPlugin_logic_rsHazardChecker_0_onLl_0_onRs_0_hazard &&
++       !DispatchPlugin_logic_rsHazardChecker_0_onLl_0_onRs_1_hazard &&
++       !DispatchPlugin_logic_rsHazardChecker_0_onLl_0_onRs_2_hazard);
++  (* keep *) wire os30_predict_ram_enable = os30_predict_ram_free ||
++      (os30_predict_ram_allow && !DispatchPlugin_logic_rsHazardChecker_0_onLl_0_onRs_0_hazard &&
++       !DispatchPlugin_logic_rsHazardChecker_0_onLl_0_onRs_1_hazard &&
++       !DispatchPlugin_logic_rsHazardChecker_0_onLl_0_onRs_2_hazard);
+@@ -7815 +7834 @@
+-    if(fetch_logic_ctrls_0_down_isReady) begin
++    if(os30_predict_ram_enable) begin
+@@ -11254 +11273 @@
+-  assign FetchL1Plugin_logic_cmd_doIt = (fetch_logic_ctrls_2_up_ready || ((! fetch_logic_ctrls_2_up_valid) && 1'b1));
++  assign FetchL1Plugin_logic_cmd_doIt = os30_fetch_ram_enable;
+@@ -11457,15 +11476,20 @@
+-  // Cofactor only the GShare address on the BTB history event.
+-  // Branch PC/history valids alias; trap PC/history valids stay independent.
+-  // A hit can update history without taking the BTB target. No state is added.
+-  wire [31:0] os30_gshare_pc_miss = TrapPlugin_logic_harts_0_trap_pcPort_valid ? TrapPlugin_logic_harts_0_trap_pcPort_payload_pc :
+-      (early0_BranchPlugin_logic_pcPort_valid ? early0_BranchPlugin_logic_pcPort_payload_pc : PcPlugin_logic_harts_0_self_flow_payload_pc);
+-  wire [31:0] os30_gshare_pc_hit = TrapPlugin_logic_harts_0_trap_pcPort_valid ? TrapPlugin_logic_harts_0_trap_pcPort_payload_pc :
+-      (early0_BranchPlugin_logic_pcPort_valid ? early0_BranchPlugin_logic_pcPort_payload_pc :
+-       (fetch_logic_ctrls_1_down_BtbPlugin_logic_chunksLogic_0_predict_TAKEN ? BtbPlugin_logic_pcPort_payload_pc : PcPlugin_logic_harts_0_self_flow_payload_pc));
+-  wire [11:0] os30_gshare_hist_miss = HistoryPlugin_logic_onFetch_ports_2_valid ? HistoryPlugin_logic_onFetch_ports_2_payload_history :
+-      (HistoryPlugin_logic_onFetch_ports_1_valid ? HistoryPlugin_logic_onFetch_ports_1_payload_history : HistoryPlugin_logic_onFetch_value);
+-  wire [11:0] os30_gshare_hist_hit = HistoryPlugin_logic_onFetch_ports_2_valid ? HistoryPlugin_logic_onFetch_ports_2_payload_history :
+-      (HistoryPlugin_logic_onFetch_ports_1_valid ? HistoryPlugin_logic_onFetch_ports_1_payload_history :
+-       (fetch_logic_ctrls_1_down_BtbPlugin_logic_chunksLogic_0_readRsp_ENTRY_isBranch ?
+-        {fetch_logic_ctrls_1_down_Prediction_BRANCH_HISTORY[10:0],fetch_logic_ctrls_1_down_BtbPlugin_logic_chunksLogic_0_predict_TAKEN} :
+-        fetch_logic_ctrls_1_down_Prediction_BRANCH_HISTORY));
++  // Branch PC and history redirect together. Keep the trap overrides
++  // independent and select the branch hash at the last address mux.
++  wire [31:0] os30_gshare_pc_branch = TrapPlugin_logic_harts_0_trap_pcPort_valid ?
++      TrapPlugin_logic_harts_0_trap_pcPort_payload_pc : early0_BranchPlugin_logic_pcPort_payload_pc;
++  wire [31:0] os30_gshare_pc_miss = TrapPlugin_logic_harts_0_trap_pcPort_valid ?
++      TrapPlugin_logic_harts_0_trap_pcPort_payload_pc : PcPlugin_logic_harts_0_self_flow_payload_pc;
++  wire [31:0] os30_gshare_pc_hit = TrapPlugin_logic_harts_0_trap_pcPort_valid ?
++      TrapPlugin_logic_harts_0_trap_pcPort_payload_pc :
++      (fetch_logic_ctrls_1_down_BtbPlugin_logic_chunksLogic_0_predict_TAKEN ?
++       BtbPlugin_logic_pcPort_payload_pc : PcPlugin_logic_harts_0_self_flow_payload_pc);
++  wire [11:0] os30_gshare_hist_branch = HistoryPlugin_logic_onFetch_ports_2_valid ?
++      HistoryPlugin_logic_onFetch_ports_2_payload_history : HistoryPlugin_logic_onFetch_ports_1_payload_history;
++  wire [11:0] os30_gshare_hist_miss = HistoryPlugin_logic_onFetch_ports_2_valid ?
++      HistoryPlugin_logic_onFetch_ports_2_payload_history : HistoryPlugin_logic_onFetch_value;
++  wire [11:0] os30_gshare_hist_hit = HistoryPlugin_logic_onFetch_ports_2_valid ?
++      HistoryPlugin_logic_onFetch_ports_2_payload_history :
++      (fetch_logic_ctrls_1_down_BtbPlugin_logic_chunksLogic_0_readRsp_ENTRY_isBranch ?
++       {fetch_logic_ctrls_1_down_Prediction_BRANCH_HISTORY[10:0],fetch_logic_ctrls_1_down_BtbPlugin_logic_chunksLogic_0_predict_TAKEN} :
++       fetch_logic_ctrls_1_down_Prediction_BRANCH_HISTORY);
++  (* keep *) wire [12:0] os30_gshare_hash_branch = {os30_gshare_pc_branch[2],os30_gshare_pc_branch[3],os30_gshare_pc_branch[4],os30_gshare_pc_branch[5],os30_gshare_pc_branch[6],os30_gshare_pc_branch[7],os30_gshare_pc_branch[8],os30_gshare_pc_branch[9],os30_gshare_pc_branch[10],os30_gshare_pc_branch[11],os30_gshare_pc_branch[12],os30_gshare_pc_branch[13],os30_gshare_pc_branch[14]} ^ {1'b0,os30_gshare_hist_branch};
+@@ -11474 +11498,4 @@
+-  assign fetch_logic_ctrls_0_down_GSharePlugin_logic_HASH = HistoryPlugin_logic_onFetch_ports_0_valid ? os30_gshare_hash_hit : os30_gshare_hash_miss;
++
++  assign fetch_logic_ctrls_0_down_GSharePlugin_logic_HASH =
++      HistoryPlugin_logic_onFetch_ports_1_valid ? os30_gshare_hash_branch :
++      (HistoryPlugin_logic_onFetch_ports_0_valid ? os30_gshare_hash_hit : os30_gshare_hash_miss);
+@@ -14556 +14583,9 @@
+-  assign lane0_integer_WriteBackPlugin_logic_stages_0_muxed = ((lane0_integer_WriteBackPlugin_logic_stages_0_hits[0] ? early0_BranchPlugin_logic_wb_payload : 32'h0) | (lane0_integer_WriteBackPlugin_logic_stages_0_hits[1] ? lane0_IntFormatPlugin_logic_stages_0_wb_payload : 32'h0));
++  // Gate the three sources in parallel. The format-0 payload is an unmodified OR.
++  (* keep *) wire os30_wb0_alu = lane0_integer_WriteBackPlugin_logic_stages_0_hits[1] &&
++      lane0_IntFormatPlugin_logic_stages_0_hits[0];
++  (* keep *) wire os30_wb0_shift = lane0_integer_WriteBackPlugin_logic_stages_0_hits[1] &&
++      lane0_IntFormatPlugin_logic_stages_0_hits[1];
++  assign lane0_integer_WriteBackPlugin_logic_stages_0_muxed =
++      (lane0_integer_WriteBackPlugin_logic_stages_0_hits[0] ? early0_BranchPlugin_logic_wb_payload : 32'h0) |
++      (os30_wb0_alu ? early0_IntAluPlugin_logic_wb_payload : 32'h0) |
++      (os30_wb0_shift ? early0_BarrelShifterPlugin_logic_wb_payload : 32'h0);
+@@ -15212 +15247 @@
+-  assign BtbPlugin_logic_memRead_cmd_valid = fetch_logic_ctrls_0_down_isReady;
++  assign BtbPlugin_logic_memRead_cmd_valid = os30_predict_ram_enable;
+@@ -15225 +15260 @@
+-  assign BtbPlugin_logic_ras_readIt = fetch_logic_ctrls_0_down_isReady;
++  assign BtbPlugin_logic_ras_readIt = os30_predict_ram_enable;
+@@ -16455,3 +16490,2 @@
+-  (* keep *) wire [31:0] os30_integer_rs1_early = when_ExecuteLanePlugin_l196
+-      ? execute_ctrl2_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0
+-      : (((_zz_execute_ctrl1_down_integer_RS1_lane0[0] ? execute_ctrl3_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0) | (_zz_execute_ctrl1_down_integer_RS1_lane0[1] ? execute_ctrl4_up_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0)) | ((_zz_execute_ctrl1_down_integer_RS1_lane0[2] ? execute_ctrl5_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0) | (_zz_execute_ctrl1_down_integer_RS1_lane0[3] ? execute_lane0_bypasser_integer_RS1_port_data : 32'h0)));
++  (* keep *) wire [31:0] os30_integer_rs1_older =
++      (((_zz_execute_ctrl1_down_integer_RS1_lane0[0] ? execute_ctrl3_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0) | (_zz_execute_ctrl1_down_integer_RS1_lane0[1] ? execute_ctrl4_up_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0)) | ((_zz_execute_ctrl1_down_integer_RS1_lane0[2] ? execute_ctrl5_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0) | (_zz_execute_ctrl1_down_integer_RS1_lane0[3] ? execute_lane0_bypasser_integer_RS1_port_data : 32'h0)));
+@@ -16460 +16494,3 @@
+-    _zz_execute_ctrl1_down_integer_RS1_lane0_1 = os30_integer_rs1_early |
++    _zz_execute_ctrl1_down_integer_RS1_lane0_1 =
++        (when_ExecuteLanePlugin_l196 ? execute_ctrl2_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0
++         : os30_integer_rs1_older) |
+@@ -16497,3 +16533,2 @@
+-  (* keep *) wire [31:0] os30_integer_rs2_early = when_ExecuteLanePlugin_l196_1
+-      ? execute_ctrl2_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0
+-      : (((_zz_execute_ctrl1_down_integer_RS2_lane0[0] ? execute_ctrl3_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0) | (_zz_execute_ctrl1_down_integer_RS2_lane0[1] ? execute_ctrl4_up_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0)) | ((_zz_execute_ctrl1_down_integer_RS2_lane0[2] ? execute_ctrl5_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0) | (_zz_execute_ctrl1_down_integer_RS2_lane0[3] ? execute_lane0_bypasser_integer_RS2_port_data : 32'h0)));
++  (* keep *) wire [31:0] os30_integer_rs2_older =
++      (((_zz_execute_ctrl1_down_integer_RS2_lane0[0] ? execute_ctrl3_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0) | (_zz_execute_ctrl1_down_integer_RS2_lane0[1] ? execute_ctrl4_up_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0)) | ((_zz_execute_ctrl1_down_integer_RS2_lane0[2] ? execute_ctrl5_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0 : 32'h0) | (_zz_execute_ctrl1_down_integer_RS2_lane0[3] ? execute_lane0_bypasser_integer_RS2_port_data : 32'h0)));
+@@ -16502 +16537,3 @@
+-    _zz_execute_ctrl1_down_integer_RS2_lane0_1 = os30_integer_rs2_early |
++    _zz_execute_ctrl1_down_integer_RS2_lane0_1 =
++        (when_ExecuteLanePlugin_l196_1 ? execute_ctrl2_down_lane0_integer_WriteBackPlugin_logic_DATA_lane0
++         : os30_integer_rs2_older) |

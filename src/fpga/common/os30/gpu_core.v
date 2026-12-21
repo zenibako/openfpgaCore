@@ -2099,6 +2099,14 @@ reg [3:0]  spanprod_cnt_valid;
 reg [3:0]  spanprod_cmap_valid;
 reg [3:0]  spanprod_s_zeroed;
 reg [3:0]  spanprod_sstep_zeroed;
+`ifdef OS30_PACK_UV
+// With the packed span and param loaders removed, triangle records always
+// write both coordinates to one lane. Both normal and look-ahead reads
+// already share the same address and select. Leave mixed loaders unchanged.
+localparam PACK_TRI_UV = !INCLUDE_PARAM_SPAN_LIST && !INCLUDE_PARAM_TRI
+                      && !INCLUDE_COLUMN_LIST_EFF && !INCLUDE_COMPACT_SPAN;
+(* ramstyle = "M10K, no_rw_check" *) reg [31:0] spanprod_uv [0:3];
+`endif
 (* ramstyle = "M10K, no_rw_check" *) reg signed [15:0] spanprod_u [0:3];
 (* ramstyle = "M10K, no_rw_check" *) reg signed [15:0] spanprod_v [0:3];
 `ifdef GS_SPCOUNT_REG
@@ -2335,7 +2343,11 @@ task load_param_span_list_payload_word;
             endcase
         end else begin
             case (idx)
+`ifdef OS30_SPAN_ORIGIN_RAM
+                6'd0:  store_pl_origin(4'd0, {{(32-GPU_ADDR_W){1'b0}}, data[GPU_ADDR_W-1:0]});
+`else
                 6'd0:  spanprod_fb_base <= data[GPU_ADDR_W-1:0];
+`endif
                 6'd1:  spanprod_fb_major_step <= data[GPU_ADDR_W-1:0];
                 6'd2:  spanprod_fb_minor_step <= data[GPU_ADDR_W-1:0];
                 6'd3:  spanprod_tex_addr <= data[GPU_ADDR_W-1:0];
@@ -2421,7 +2433,11 @@ task load_param_span_list_payload_word;
                 6'd23: begin spanprod_clamp1_max <= data;
                              spanprod_clamp1_max_nz <= (data != 32'd0); end
 `endif
+`ifdef OS30_SPAN_ORIGIN_RAM
+                6'd26: store_pl_origin(4'd5, {{(32-GPU_ADDR_W){1'b0}}, data[GPU_ADDR_W-1:0]});
+`else
                 6'd26: spanprod_z_base <= data[GPU_ADDR_W-1:0];
+`endif
                 6'd27: spanprod_z_major_step <= data[GPU_ADDR_W-1:0];
                 6'd28: spanprod_z_minor_step <= data[GPU_ADDR_W-1:0];
                 6'd29: begin
@@ -2759,8 +2775,16 @@ always @(posedge clk) begin
     else if (spanprod_select)
         spanprod_cur_valid <= 1'b1;
     if (spanprod_select) begin
+`ifdef OS30_PACK_UV
+        if (PACK_TRI_UV)
+            {spanprod_cur_v, spanprod_cur_u} <= spanprod_uv[spanprod_read_idx];
+        else begin
+`endif
         spanprod_cur_u <= spanprod_u[spanprod_read_idx];
         spanprod_cur_v <= spanprod_v[spanprod_read_idx];
+`ifdef OS30_PACK_UV
+        end
+`endif
         spanprod_cur_count_raw <= spanprod_count[spanprod_read_idx];
         spanprod_cur_count_valid <= spanprod_cnt_valid[spanprod_read_idx];
         if (INCLUDE_COMPACT_SPAN != 0) begin
@@ -2967,12 +2991,18 @@ endtask
 // where the old per-plane staging reg was written; the 24-bit planes'
 // rows hold the sign-extended value the old 24->32 function return
 // produced.
+`ifdef OS30_SPAN_ORIGIN_RAM
+// The origin RAM already follows the capture step for both normal
+// and lookahead spans. Its unused slots 0 and 5 hold the FB and Z bases.
+wire signed [31:0] spanprod_capture_origin_w = spanprod_plane_origin;
+`else
 wire signed [31:0] spanprod_capture_origin_w =
       (spanprod_calc_step == 4'd0)
         ? $signed({{(32-GPU_ADDR_W){1'b0}}, spanprod_fb_base})
     : (spanprod_calc_step == 4'd5)
         ? $signed({{(32-GPU_ADDR_W){1'b0}}, spanprod_z_base})
     : spanprod_plane_origin;
+`endif
 
 `ifdef INCLUDE_SPAN_DEDICATED_MULT
 // Screen coordinates are signed 16-bit values, and every span destination
@@ -4797,12 +4827,24 @@ reg [15:0] cb_dst_r;
 `ifdef INCLUDE_HLP_BLEND_REGISTERS
 // Half-Life: retain independent DSP result registers for hits and misses.
 reg hlp_sum_slow;
+`ifdef OS30_CB_LATE_ONLY
+// No blend reaches commit before CB_RESOLVE. Drop the parallel DSP
+// inputs and output mux for the unused P2 blend calculation.
+wire cb_use_slow = 1'b1;
+reg [15:0] hlp_fast_sum_r, hlp_slow_sum_r;
+wire [15:0] cb_sr = cb_use_slow ? hlp_slow_sum_r : hlp_fast_sum_r;
+reg [15:0] hlp_fast_sum_g, hlp_slow_sum_g;
+wire [15:0] cb_sg = cb_use_slow ? hlp_slow_sum_g : hlp_fast_sum_g;
+reg [15:0] hlp_fast_sum_b, hlp_slow_sum_b;
+wire [15:0] cb_sb = cb_use_slow ? hlp_slow_sum_b : hlp_fast_sum_b;
+`else
 reg [15:0] hlp_fast_sum_r, hlp_slow_sum_r;
 wire [15:0] cb_sr = hlp_sum_slow ? hlp_slow_sum_r : hlp_fast_sum_r;
 reg [15:0] hlp_fast_sum_g, hlp_slow_sum_g;
 wire [15:0] cb_sg = hlp_sum_slow ? hlp_slow_sum_g : hlp_fast_sum_g;
 reg [15:0] hlp_fast_sum_b, hlp_slow_sum_b;
 wire [15:0] cb_sb = hlp_sum_slow ? hlp_slow_sum_b : hlp_fast_sum_b;
+`endif
 `else
 // Half-Life blends carry a 16-bit numerator; commit normalizes.
 reg [15:0] cb_sr, cb_sg, cb_sb;
@@ -5670,6 +5712,13 @@ wire [1:0]  cbw_p3_idx     = (CBW_LG == 2) ? p3_fb_addr[3:2]
 // commit landed at that edge in a STALENESS flag, and a stale pixel spends
 // one extra cycle at p3 re-capturing its dst from fb_acc (which, by
 // construction, holds every prior same-word contribution by then).
+`ifdef OS30_CB_LATE_ONLY
+// With two words and the long HLP pipeline, neighboring pixels usually
+// reach P2 before the fill. Resolve every blend at P3 instead. This keeps
+// window reuse and checks the accumulator after older pixels commit.
+wire cbw_p2_hit_w = 1'b0;
+wire [15:0] cbw_p2_dst_w = 16'd0;
+`else
 wire [1:0]  cbw_p2_idx     = (CBW_LG == 2) ? p2_fb_addr[3:2]
                            : (CBW_LG == 1) ? {1'b0, p2_fb_addr[2]} : 2'd0;
 wire [GPU_ADDR_W-1:0] p2_fb_word_addr_w
@@ -5702,6 +5751,7 @@ assign cbw_p2_dst_w[7:0] = (cbw_p2_acc_same_w && cbw_p2_acc_half_mask[0])
     ? cbw_p2_acc_half[7:0] : cbw_p2_window_half[7:0];
 assign cbw_p2_dst_w[15:8] = (cbw_p2_acc_same_w && cbw_p2_acc_half_mask[1])
     ? cbw_p2_acc_half[15:8] : cbw_p2_window_half[15:8];
+`endif
 // A buffered successor can probe before its predecessor fills the window.
 // Recheck at the slow-path entry before flushing or issuing another read.
 // The accumulator overlays every committed byte newer than that window.
@@ -5712,11 +5762,24 @@ wire cbw_p3_acc_same_w = fb_acc_valid && (fb_acc_addr == p3_fb_word_addr_w);
 wire cbw_p3_acc_owned_w = (CBW_WORDS > 1) && cbw_p3_acc_same_w
                       && (p3_fb_addr[1] ? (&fb_acc_mask[3:2]) : (&fb_acc_mask[1:0]));
 wire [31:0] cbw_p3_word_w = cbw_word[cbw_p3_idx];
+`ifdef OS30_CB_LATE_ONLY
+// Select the halfword before applying the late word-address comparison.
+// Retain independent byte enables for partially owned accumulator words.
+(* keep *) wire [15:0] cbw_win_half = p3_fb_addr[1] ? cbw_p3_word_w[31:16] : cbw_p3_word_w[15:0];
+(* keep *) wire [15:0] cbw_acc_half = p3_fb_addr[1] ? fb_acc_data[31:16] : fb_acc_data[15:0];
+(* keep *) wire [1:0] cbw_half_mask = p3_fb_addr[1] ? fb_acc_mask[3:2] : fb_acc_mask[1:0];
+wire [15:0] cbw_p3_latest_half_w;
+assign cbw_p3_latest_half_w[7:0] = (cbw_p3_acc_same_w && cbw_half_mask[0])
+                                 ? cbw_acc_half[7:0] : cbw_win_half[7:0];
+assign cbw_p3_latest_half_w[15:8] = (cbw_p3_acc_same_w && cbw_half_mask[1])
+                                  ? cbw_acc_half[15:8] : cbw_win_half[15:8];
+`else
 wire [31:0] cbw_p3_latest_w = cbw_p3_acc_same_w
                           ? ((cbw_p3_word_w & ~cbw_acc_mask_w)
                              | (fb_acc_data & cbw_acc_mask_w)) : cbw_p3_word_w;
 wire [15:0] cbw_p3_latest_half_w = p3_fb_addr[1] ? cbw_p3_latest_w[31:16]
                                                               : cbw_p3_latest_w[15:0];
+`endif
 // A commit "lands" this cycle for staleness purposes whenever the IDLE arm
 // can merge/load p3's lanes.  Queue-gated cross-word commits that PARK
 // instead never coincide with a shift edge (fb_write_buffer_stall blocks
@@ -6620,10 +6683,18 @@ wire p2b_zf_zw_hit  = (GPU_Z_READ_WINDOW > 1)
 // PRUNE GATE: with GPU_Z_READ_WINDOW==1 the zw arm is constant 0 so the
 // zw_word read below folds to the constant else-arm and the window
 // storage stays write-only (swept), as before.
+`ifdef OS30_Z_SAMPLE
+// Read the incoming fragment's window word at P2h3. Forward each fill
+// into the sample, including fills while P2b is parked. The tag, valid
+// bits, snoop and accumulator still resolve live in P2b.
+(* preserve, dont_retime *) reg [31:0] p2b_zw_sample;
+wire [31:0] p2b_zf_word = p2b_zf_acc_hit ? {z_acc_hi, z_acc_lo} : p2b_zw_sample;
+`else
 wire [31:0] p2b_zf_word = p2b_zf_acc_hit ? {z_acc_hi, z_acc_lo}
                         : (GPU_Z_READ_WINDOW > 1)
                           ? zw_word[p2b_z_word_addr_w[ZW_LOW-1:2]]
                           : 32'd0;
+`endif
 wire [15:0] p2b_zf_old_half = fb_halfword_read(p2b_zf_word, p2b_z_addr[1]);
 wire p2b_zf_fold = p2b_valid && p2b_z_test && !p2b_discard
 `ifdef INCLUDE_HLP_ALPHA
@@ -6667,7 +6738,11 @@ always @* begin
 end
 wire p2b_zf_window_pass = 
 `ifdef INCLUDE_HLP_FRAGMENT
+`ifdef OS30_Z_SAMPLE
+hlp_depth_pass(p2b_z_value, fb_halfword_read(p2b_zw_sample, p2b_z_addr[1]))
+`else
 hlp_depth_pass(p2b_z_value, p2b_zf_window_half)
+`endif
 `else
 p2b_z_value >= p2b_zf_window_half
 `endif
@@ -10674,6 +10749,21 @@ zc_s1 <= zc_stage1(sp_zc_la); zc_s2 <= zc_stage2(zc_s1);
             // can never fire early.
             // Restart on the requested depth word while the remaining beats
             // fill in the background. Keep M0 until the entire burst drains.
+`ifdef OS30_Z_SAMPLE
+            if (!fp_pipe_stall) begin
+                if (zw_fill_busy && blend_rvalid && zw_fill_beat == p2h3_z_addr[ZW_LOW-1:2])
+                    p2b_zw_sample <= blend_rdata;
+                else
+                    p2b_zw_sample <= zw_word[p2h3_z_addr[ZW_LOW-1:2]];
+            end else if (zw_fill_busy && blend_rvalid && zw_fill_beat == p2b_z_addr[ZW_LOW-1:2]) begin
+                p2b_zw_sample <= blend_rdata;
+            end
+`ifdef VERILATOR
+            if (p2b_valid && p2b_z_test && p2b_zf_zw_hit &&
+                p2b_zw_sample !== zw_word[p2b_z_addr[ZW_LOW-1:2]])
+                $fatal(1, "Stale depth-window word in P2b");
+`endif
+`endif
             if (zw_fill_busy && blend_rvalid) begin
                 zw_word[zw_fill_beat] <= blend_rdata;
                 zw_valid[zw_fill_beat] <= !zw_fill_killed[zw_fill_beat];
@@ -10718,7 +10808,18 @@ zc_s1 <= zc_stage1(sp_zc_la); zc_s2 <= zc_stage2(zc_s1);
                         fbss <= FBSS_BLEND_REQ;
                     end
                     else if (p3_valid && !p3_discard && p3_z_test) begin
+`ifdef OS30_Z_FOLD_MISS
+                        // P2b folds every usable accumulator hit. A pending
+                        // test holds P3 and blocks later folds. Write-only Z
+                        // drains before the next command can start testing.
+`ifdef VERILATOR
+                        if (z_acc_valid && z_acc_addr == p3_z_word_addr)
+                            $fatal(1, "Unfolded Z accumulator hit at P3");
+`endif
+                        if (z_acc_valid) begin
+`else
                         if (z_acc_valid && z_acc_addr != p3_z_word_addr) begin
+`endif
                             if (fb_write_can_issue) begin
                                 fbwq_push_req  = 1'b1;
                                 fbwq_push_source = 2'd1;
@@ -10745,11 +10846,13 @@ zc_s1 <= zc_stage1(sp_zc_la); zc_s2 <= zc_stage2(zc_s1);
                             end else begin
                                 fbss <= FBSS_FLUSH_W_RSP;
                             end
+`ifndef OS30_Z_FOLD_MISS
                         end else if (z_acc_valid && z_acc_addr == p3_z_word_addr) begin
                             // Shared ztest capture (source: z accumulator).
                             ztest_cap_fire = 1'b1;
                             ztest_cap_word = {z_acc_hi, z_acc_lo};
                             fbss               <= FBSS_ZTEST_ACC_EVAL;
+`endif
                         end else if ((GPU_Z_READ_WINDOW > 1)
                                   && !zw_snoop_pending
                                   && zw_valid[p3_z_word_addr[ZW_LOW-1:2]]
@@ -12376,10 +12479,19 @@ p3_z_value >= ztest_acc_old_half
         spanprod_pl_du[spanprod_pl_du_wa] <= spanprod_pl_du_wd;
     if (spanprod_pl_dv_we)
         spanprod_pl_dv[spanprod_pl_dv_wa] <= spanprod_pl_dv_wd;
+`ifdef OS30_PACK_UV
+    if (PACK_TRI_UV) begin
+        if (spanprod_u_we)
+            spanprod_uv[spanprod_u_wa] <= {spanprod_v_wd, spanprod_u_wd};
+    end else begin
+`endif
     if (spanprod_u_we)
         spanprod_u[spanprod_u_wa] <= spanprod_u_wd;
     if (spanprod_v_we)
         spanprod_v[spanprod_v_wa] <= spanprod_v_wd;
+`ifdef OS30_PACK_UV
+    end
+`endif
     if (spanprod_count_we)
         spanprod_count[spanprod_count_wa] <= spanprod_count_wd;
     if (spanprod_direct_fb_addr_we)

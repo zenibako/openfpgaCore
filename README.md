@@ -71,6 +71,9 @@ hash of its data). A state from another game then fails to load with
 `OF_ERR_DENIED`, distinct from `OF_ERR_IO` for a damaged one, and the app can
 tell the player why: the Pocket itself only says "Load failed".
 
+See [Pocket audio](src/fpga/targets/pocket/AUDIO.md) for the optional
+compact mixer, immutable sample cache and audio regression tests.
+
 ## Retained Quake2 release
 
 The supported Quake2 I64 release is a frozen, hardware-tested app/core pair,

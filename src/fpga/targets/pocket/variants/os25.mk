@@ -63,6 +63,11 @@ DEFS := INCLUDE_ANALOGIZER INCLUDE_HW_MIXER INCLUDE_TRANSLUC \
 # Fetch/FPU, clamp staging and audio/RAM trials did not improve this fit.
 # 2026-11-17, /4 mixer mix-down and scanout sub-bursts: seed 25 estimates
 # 96.16 MHz, setup -0.399 ns, worst hold +0.102 ns; 15,525 ALMs, 296 M10Ks.
+# 2026-12-06, re-swept after the Pocket LCD read lead (LCD_H_READ_LEAD):
+# seed 11 of seeds 5-20 (seeds/os25.seed) estimates 95.78 MHz, setup
+# -0.478 ns, TNS -21.7 ns (main clock, both slow corners), worst hold
+# +0.076 ns; 15,758 ALMs, 299 M10K, 28 DSP. The old seed 15 now gives
+# -0.814 ns; 4 of the 16 seeds fail hold, mean setup -0.97 ns.
 
 # CPU uploads reuse the existing GPU command ring and avoid SDRAM DMA reads.
 # Gather masked framebuffer writes into SDRAM bursts; no triangle/depth
@@ -90,3 +95,37 @@ DEFS := INCLUDE_ANALOGIZER INCLUDE_HW_MIXER INCLUDE_TRANSLUC \
 # Consecutive GPU framebuffer words that carry partial byte enables join the
 # arbiter's native SDRAM burst like full words (DQM applies the byte enables),
 # and a burst is drained once its final beat is queued instead of 2 + 6.
+
+# CPU/GPU/SDRAM clock: 95 MHz (megafunctions/mf_pllram_95.v, listed in
+# variants/os25.qsf).  100 MHz does not close timing on this variant; the
+# SDRAM chip clock keeps the 216-degree phase of the 100 MHz tuning, refresh
+# is rescaled (core_top.v), and CLK_FREQ_HZ (sysreg 0xD4) reports 95 MHz so
+# the shared os.bin derives its timers from it.
+# Saved seed (seeds/os25.seed), 2026-12-06: 9 of seeds 1-24 at 95 MHz,
+# setup +0.065 ns, TNS 0, worst hold +0.061 ns, no negative slack on any
+# clock or corner; 15,774 ALMs, 299 M10K, 28 DSP. It is the only seed of
+# the 24 that closes (next: seed 16 -0.022 ns, seed 5 -0.078 ns; mean
+# -0.40 ns, 2 fail hold), so re-sweep whenever os25 logic changes.
+DEFS += INCLUDE_CLK95
+
+# Opt-in 95 MHz profile. Keep the release CPU, seed and output intact.
+# Seed 12 is a timing reference only. With MIF 341436a3 and QPROCS=4,
+# setup slack is -0.280 ns and hold slack is +0.017 ns. Do not ship.
+#   make build VARIANT=os25 OS25_OPTIMIZED=1
+# The optimized profile also takes the fitter-only physical synthesis in
+# pocket-speed.qsf. The 1.0 Pocket image adds the cached mixer: seed 14
+# (seeds/os25-optimized-audio.seed), setup +0.115 ns, hold +0.025 ns.
+#   make build VARIANT=os25 OS25_OPTIMIZED=1 AUDIO_BANK=1 QPROCS=4
+ifeq ($(OS25_OPTIMIZED),1)
+PROFILE_QSF ?= variants/pocket-speed.qsf
+DEFS += POCKET_GUARD_FIRST_FETCH POCKET_LCD_PHASE POCKET_TEX_TIMING
+# Allow a second masked burst to queue while the first drains.
+DEFS += INCLUDE_GPU_WQ16 POCKET_GPU_DRAIN_AT_6
+CPU_TIMING_PATCH := $(VEXII_DIR)/../os25-timing.patch
+TIMING_CPU_IN_SHA := 96f23aa411026595a9d97174bb26ae61a744c3c720c6cb556048fce44d594922
+TIMING_CPU_OUT_SHA := 8ebb9faf1c0cf73a8f6154f7a317142a91fcd4cca3b77d7b18d61214245c8ad1
+endif
+
+# Fork: INCLUDE_SAVESTATE is in the module list above; the committed seed
+# was ranked upstream without it, so re-sweep before shipping. The
+# OPTIMIZED profile needs VexiiRiscv 81842b2 (unpublished, issue #22).

@@ -128,6 +128,13 @@ of_mixer_handle_t of_mixer_alloc_for_group_h(int group,
                                              uint32_t sample_rate,
                                              int priority,
                                              int volume);
+/* Optional one-time DMA publication and per-playback read-ahead grant.
+ * The caller owns the samples until the last referencing voice stops. */
+const uint8_t *of_mixer_publish_immutable_pcm(const uint8_t *pcm_s16,
+                                               uint32_t sample_count);
+of_mixer_handle_t of_mixer_alloc_immutable_for_group_h(int group, const uint8_t *pcm_s16,
+                                                        uint32_t sample_count, uint32_t sample_rate,
+                                                        int priority, int volume);
 of_mixer_handle_t of_mixer_retrigger_h(of_mixer_handle_t handle,
                                        const uint8_t *pcm_s16,
                                        uint32_t sample_count,
@@ -162,6 +169,9 @@ uint32_t of_mixer_poll_ended_h(of_mixer_handle_t *out_handles,
 void of_mixer_memory_init(void);
 int of_mixer_memory_set_floor(uint32_t floor);
 void *of_mixer_reserve_persistent(uint32_t size, uint32_t align);
+/* Kernel only. Register the validated, flushed, read-only .ofsf sample blob
+ * before app launch. Pass NULL, 0 to drop trust on relaunch. */
+void of_mixer_set_bank_samples(const void *samples, uint32_t bytes);
 uint32_t of_mixer_reserved_base(void);
 uint32_t of_mixer_reserved_size(void);
 uint32_t of_mixer_app_memory_top(void);

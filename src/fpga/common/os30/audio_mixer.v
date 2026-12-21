@@ -34,15 +34,15 @@
 //   - Reverb, chorus, per-voice send levels
 //   - Bidi loop (reverse direction)
 //   - 8-bit PCM samples
-//   - A true cross-pass sample cache (a burst-FETCH path exists, but
-//     samples are not retained across passes)
+//   - Cross-pass caching in the default mixer (see INCLUDE_AUDIO_MIXER_BANK)
 //
 // Voice table layout (16-word stride × 32 voices = 512 x 32 bits):
 //   Word 0:  base_byte[31:0]   — absolute SDRAM byte address of sample 0
 //   Word 1:  length[21:0]      — total sample count
 //   Word 2:  rate_fp16[31:0]   — Q16.16 playback rate (0x10000 = 1.0)
 //   Word 3:  ctrl              — {stream[3], loop[2], stereo[1], active[0]}
-//                                (fmt=16 always)
+//                                bit 4 opts immutable PCM into bank caching
+//                                when supported. STREAM always bypasses it.
 //   Word 4:  pos_int[21:0]
 //   Word 5:  pos_frac[15:0]
 //   Word 6:  vol_lr            — {vol_r[7:0], vol_l[7:0]}  (current, ramped)
@@ -56,7 +56,9 @@
 
 `default_nettype none
 
-`ifdef INCLUDE_AUDIO_MIXER_COMPACT
+`ifdef INCLUDE_AUDIO_MIXER_BANK
+`include "os30_audio_mixer_compact.vh"
+`elsif INCLUDE_AUDIO_MIXER_COMPACT
 // Area-compacted mixer (retained Quake2 release, /4 mix-down as below):
 // targets/pocket/os30_audio_mixer_compact.vh. Same ports and behaviour.
 `include "os30_audio_mixer_compact.vh"

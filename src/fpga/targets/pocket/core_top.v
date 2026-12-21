@@ -381,6 +381,10 @@ wire analog_ce_pix, analog_ce_half;
 // too.  Constant 0 = "pixel enable never fires", which the pruned scanout
 // ignores entirely.
 assign {analog_ce_half, analog_ce_pix} = 2'b00;
+`elsif POCKET_LCD_PHASE
+// Divide the first valid LCD strobe by two below. A free-running divider
+// can put every analog read on top of an LCD read, or miss line_start.
+assign analog_ce_half = 1'b0; // unused
 `else
 frac_cen #(.W(2)) pixel_cen
 (
@@ -1206,7 +1210,7 @@ wire [7:0]  uart_tx_byte;
 wire        uart_rx_dv;
 wire [7:0]  uart_rx_byte;
 
-uart_tx #(.CLKS_PER_BIT(`ifdef INCLUDE_OS30_SDRAM166 42 `elsif INCLUDE_CLK90 45 `elsif INCLUDE_CLK96 48 `else 50 `endif)) uart_tx_inst (
+uart_tx #(.CLKS_PER_BIT(`ifdef INCLUDE_OS30_SDRAM166 42 `elsif INCLUDE_CLK90 45 `elsif INCLUDE_CLK96 48 `elsif INCLUDE_CLK95 48 `else 50 `endif)) uart_tx_inst (
     .i_Clock(clk_cpu),
     .i_Tx_DV(uart_tx_dv),
     .i_Tx_Byte(uart_tx_byte),
@@ -1215,7 +1219,7 @@ uart_tx #(.CLKS_PER_BIT(`ifdef INCLUDE_OS30_SDRAM166 42 `elsif INCLUDE_CLK90 45 
     .o_Tx_Done(uart_tx_done)
 );
 
-uart_rx #(.CLKS_PER_BIT(`ifdef INCLUDE_OS30_SDRAM166 42 `elsif INCLUDE_CLK90 45 `elsif INCLUDE_CLK96 48 `else 50 `endif)) uart_rx_inst (
+uart_rx #(.CLKS_PER_BIT(`ifdef INCLUDE_OS30_SDRAM166 42 `elsif INCLUDE_CLK90 45 `elsif INCLUDE_CLK96 48 `elsif INCLUDE_CLK95 48 `else 50 `endif)) uart_rx_inst (
     .i_Clock(clk_cpu),
     .i_Rx_Serial(uart_rx_serial),  // Gated: idle-high when SNAC active
     .o_Rx_DV(uart_rx_dv),
@@ -2646,8 +2650,8 @@ assign video_hs = vidout_hs;
         // CPU/RAM clock frequency advertisement (CLK_FREQ_HZ @ 0xD4) —
         // must track the mp_ram PLL selection above.  Firmware reads it at
         // boot (fallback: compile-time OF_TARGET_CPU_FREQ_HZ when 0), so
-        // ONE os.bin serves 100, 96 and 90 MHz bitstreams alike.
-        .CLK_HZ(`ifdef INCLUDE_OS30_SDRAM166 32'd83_000_000 `elsif INCLUDE_CLK90 32'd90_000_000 `elsif INCLUDE_CLK96 32'd96_000_000 `else 32'd100_000_000 `endif),
+        // ONE os.bin serves 100, 96, 95 and 90 MHz bitstreams alike.
+        .CLK_HZ(`ifdef INCLUDE_OS30_SDRAM166 32'd83_000_000 `elsif INCLUDE_CLK90 32'd90_000_000 `elsif INCLUDE_CLK96 32'd96_000_000 `elsif INCLUDE_CLK95 32'd95_000_000 `else 32'd100_000_000 `endif),
         // ANALOGIZER (HW_FEATURES bit 3): the SNAC instances inside
         // axi_periph_slave.v gate on this; clear → they constant-fold away.
         .INCLUDE_ANALOGIZER(`ifdef INCLUDE_ANALOGIZER 1 `else 0 `endif),
@@ -3274,6 +3278,32 @@ assign video_hs = vidout_hs;
     // construction, and STA verifies it now that the mesochronous mp1 outputs
     // share one clock group (see core_constraints.sdc).
     reg         fbps_vid90_prev = 1'b0;
+`ifdef POCKET_LCD_PHASE
+    // With the 2:1 PLL, the previous sample is low at each mid-pixel
+    // edge and high at the coincident edge. Arm after the first video
+    // increment. Sample reset between video edges to avoid a hold path.
+    reg lcd_run_mid = 1'b0, lcd_run = 1'b0;
+    always @(negedge clk_core_49152)
+        lcd_run_mid <= reset_n_vid;
+    always @(posedge clk_core_49152)
+        lcd_run <= lcd_run_mid;
+    wire lcd_pixel_ce = lcd_run && !fbps_vid90_prev;
+`ifdef INCLUDE_ANALOGIZER
+    // 780 LCD pixels per line. Start on x=1 while line_start is high
+    // and issue every other LCD pixel. Analog reads follow on a free slot.
+    // Prime the analog row walker on its first clock out of reset,
+    // before it can request a row from its reset address.
+    reg analog_started = 1'b0, analog_odd = 1'b0;
+    always @(posedge clk_core_49152)
+        analog_started <= reset_n_analog;
+    always @(posedge clk_core_49152)
+        if (!lcd_run)
+            analog_odd <= 1'b0;
+        else if (lcd_pixel_ce)
+            analog_odd <= ~analog_odd;
+    assign analog_ce_pix = !analog_started || (lcd_pixel_ce && !analog_odd);
+`endif
+`endif
     reg  [23:0] fb_pixel_safe = 24'h0;
     always @(posedge clk_core_49152) begin
         fbps_vid90_prev <= clk_vid_90deg;
@@ -3318,7 +3348,13 @@ assign video_hs = vidout_hs;
         // two source columns missing, at 320x240 and 320x200 alike.
         .LCD_H_READ_LEAD(10'd2)
     ) scanout (
+`ifdef POCKET_GUARD_FIRST_FETCH
+        .lcd_before_first_fetch(early_vblank_safe_vid),
+`endif
         .fetch_diag(scanout_fetch_diag),
+`ifdef POCKET_LCD_PHASE
+        .lcd_pixel_ce(lcd_pixel_ce),
+`endif
         .clk_video(clk_vid),
         .reset_n(reset_n_vid),
         .x_count(x_count),
@@ -3393,7 +3429,9 @@ assign video_hs = vidout_hs;
         .pal_busy(cpu_pal_busy)
     );
 
+`ifndef POCKET_GUARD_FIRST_FETCH
     assign early_vblank_safe_vid = (y_count < crt_v_active_start);
+`endif
 
 always @(posedge clk_vid or negedge reset_n_vid) begin
 
@@ -3811,8 +3849,8 @@ gpu_core #(
     // Gather adjacent masked framebuffer words before requesting SDRAM.
     // Keep these independently selectable from the triangle/depth features.
     .GPU_WRITE_COMBINE_FAST_FLUSH(`ifdef INCLUDE_GPU_WRITE_BURSTS 1 `else 0 `endif),
-    .GPU_WRITE_GATHER(`ifdef INCLUDE_GPU_WRITE_BURSTS 1 `else 0 `endif),
-    .GPU_MASKED_WRITE_BURSTS(`ifdef INCLUDE_GPU_WRITE_BURSTS 1 `else 0 `endif),
+    .GPU_WRITE_GATHER(`ifdef INCLUDE_GPU_WRITE_BURSTS 1 `elsif INCLUDE_GPU_MASKED_GATHER 1 `else 0 `endif),
+    .GPU_MASKED_WRITE_BURSTS(`ifdef INCLUDE_GPU_WRITE_BURSTS 1 `elsif INCLUDE_GPU_MASKED_GATHER 1 `else 0 `endif),
     // Numeric tuning (not feature gates).  The z read window is 4 on the
     // triangle-heavy variants and degenerates to 1 on OS25 (single-word z fill,
     // sweeps the window logic).  Keyed off INCLUDE_Z_BURST (NOT INCLUDE_TEX_MEM)
@@ -4081,7 +4119,8 @@ mf_pllbase mp1 (
 );
 
 // INCLUDE_OS30_SDRAM166 selects related 83 MHz CPU/GPU and 166 MHz RAM.
-// CPU/RAM clock: 100 MHz (mf_pllram_133) by default; INCLUDE_CLK96 selects
+// CPU/RAM clock: 100 MHz (mf_pllram_133) by default; INCLUDE_CLK95 selects
+// the 95 MHz PLL (os20, os25), INCLUDE_CLK96 selects
 // the 96 MHz PLL (reduced-clock variants, e.g. os20 — dual-issue closes
 // timing at 96 where 100 sits at WNS −1.0).  Same instance name so the SDC
 // derived-clock paths (ic|mp_ram|altera_pll_i|...) hold for both.  The
@@ -4093,6 +4132,8 @@ mf_pllram_166 mp_ram (
 mf_pllram_90 mp_ram (
 `elsif INCLUDE_CLK96
 mf_pllram_96 mp_ram (
+`elsif INCLUDE_CLK95
+mf_pllram_95 mp_ram (
 `else
 mf_pllram_133 mp_ram (
 `endif
@@ -4142,6 +4183,9 @@ io_sdram #(
     // 90 MHz: rescale the refresh divider (736 x 11.11 ns = 8.18 us would
     // violate tREFI 7.8125 us; 660 x 11.11 ns = 7.33 us, margin 6.1%).
     , .REFRESH_INTERVAL(10'd660)
+`elsif INCLUDE_CLK95
+    // 95 MHz: 700 x 10.526 ns = 7.37 us (736 would be 7.75 us, margin 0.8%).
+    , .REFRESH_INTERVAL(10'd700)
 `endif
 ) isr0 (
     .controller_clk ( clk_ram_controller ),

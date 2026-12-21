@@ -122,7 +122,7 @@ static void boot_logo(const char *color) {
     of_term_puts("    /_/_/_/___\\___/_/ |_|\n");
     of_term_puts("   / __ \\/ __/\n");
     of_term_puts("  / /_/ /\\ \\\n");
-    of_term_puts("  \\____/___/  \033[93mv0.9.1\033[0m\n\n");
+    of_term_puts("  \\____/___/  \033[93mv1.0.0\033[0m\n\n");
 }
 
 static void status_ok(void) {
@@ -905,6 +905,9 @@ void os_relaunch(void) {
      * does not stop voices, release sample allocations, or close file handles
      * itself, so doing so here prevents leaked voices/allocs/FILs. */
     of_mixer_stop_all();
+    /* The new instance gets a fresh services table. Only a successful
+     * preload may grant trust for its samples. Keep the reservation intact. */
+    of_mixer_set_bank_samples(NULL, 0);
     of_mixer_free_samples();
     of_file_relaunch_reset();
 

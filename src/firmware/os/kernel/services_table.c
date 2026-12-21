@@ -295,6 +295,10 @@ void services_table_init(void) {
 
     /* App-defined scaler slots */
     svc->video_set_scaler_slots = of_video_set_scaler_slots;
+
+    /* Upstream 1.0: immutable PCM (after the fork's slots) */
+    svc->mixer_alloc_immutable_for_group_h = of_mixer_alloc_immutable_for_group_h;
+    svc->mixer_publish_immutable_pcm = of_mixer_publish_immutable_pcm;
 }
 
 void services_table_set_smp_bank(const void *base, uint32_t size) {

@@ -43,6 +43,9 @@ MIN=${1:-1}; MAX=${2:-30}
 USE_CONTAINER=${USE_CONTAINER:-1}
 MAXJOBS=${MAXJOBS:-4}
 VARIANT=${VARIANT:-}
+# A Pocket profile can share a variant while requiring different macros,
+# generated CPU, reports and seed. Isolate its scratch files as well.
+SWEEP_JOB=${SWEEP_JOB:-$VARIANT}
 TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Shared STA parsing (sta_wns_tns).  Source BEFORE any cd — BASH_SOURCE resolves
@@ -86,7 +89,7 @@ if [ "$USE_CONTAINER" = 1 ]; then
     # once lost EVERY result because an external disk cleanup removed the
     # scratch dirs between fit completion and the end-of-run parse.  The live
     # per-seed lines printed below land in the caller's log as a second copy.
-    RESULTS="bld/${VARIANT}-sweep.results"
+    RESULTS="bld/${SWEEP_JOB}-sweep.results"
     : > "$RESULTS"
 
     # Shared inputs once: the CPU netlist + firmware are identical across seeds.
@@ -94,7 +97,7 @@ if [ "$USE_CONTAINER" = 1 ]; then
     make --no-print-directory bootloader >/dev/null || exit 1
 
     run_one() {
-        local s="$1" job="${VARIANT}-s$1"
+        local s="$1" job="${SWEEP_JOB}-s$1"
         rm -f "bld/$job/output_files/${PROJECT}.sta.rpt" \
               "bld/$job/output_files/${PROJECT}.sof" \
               "bld/$job/output_files/${PROJECT}.rbf"
@@ -141,9 +144,9 @@ if [ "$USE_CONTAINER" = 1 ]; then
     done < "$RESULTS"
     for s in $(seq "$MIN" "$MAX"); do
         [ -n "${R_RAN[$s]:-}" ] && continue
-        parse_sta "bld/${VARIANT}-s$s/output_files/${PROJECT}.sta.rpt"
+        parse_sta "bld/${SWEEP_JOB}-s$s/output_files/${PROJECT}.sta.rpt"
         [ -n "$_wns" ] && { R_WNS[$s]=$_wns; R_TNS[$s]=$_tns; R_FMAX[$s]=$_fmax;
-                            R_HOLD[$s]=$(sta_hold_wns "bld/${VARIANT}-s$s/output_files/${PROJECT}.sta.rpt"); }
+                            R_HOLD[$s]=$(sta_hold_wns "bld/${SWEEP_JOB}-s$s/output_files/${PROJECT}.sta.rpt"); }
     done
 else
     # ── In-place backend: serial compile per seed (mister / Quartus 17) ──
@@ -295,7 +298,7 @@ echo ""
 # In-place mode rebuilds the best seed where it swept (MiSTer relies on the
 # .sof landing here), through the same $QRUN wrapper/macros as the sweep fits.
 # Container mode already produced a full bitstream per seed in
-# bld/<variant>-s<best>/, so `make build` is ready —
+# bld/<job>-s<best>/, so `make build` is ready —
 # no in-place rebuild needed.
 if [ "$USE_CONTAINER" != 1 ]; then
     printf "${C_HEAD}[rebuild]${C_RESET} Final compile with seed $BEST...\n"
@@ -321,7 +324,7 @@ if [ -n "${SEED_FILE:-}" ]; then
     printf "${C_OK}[sweep]${C_RESET} stored seed $BEST → $SEED_FILE\n"
     if [ -f "$TOOLS/netlist_hash.sh" ]; then
         . "$TOOLS/netlist_hash.sh"
-        _bq="bld/${VARIANT}-s${BEST}/ap_core.qsf"
+        _bq="bld/${SWEEP_JOB}-s${BEST}/ap_core.qsf"
         [ -f "$_bq" ] || _bq="${PROJECT}.qsf"
         # The target supplies whitespace-separated relative file names.
         netlist_hash "$_bq" ${NETLIST_EXTRA_FILES:-} > "${SEED_FILE}.src"

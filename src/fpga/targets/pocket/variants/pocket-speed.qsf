@@ -1,0 +1,10 @@
+# Fitter settings for the optimized os25 profile (variants/os25.mk); any
+# variant can take them as PROFILE_QSF on the command line. The fitter settings that closed os30 at 95 MHz
+# (os30-halflife-clk95-effort.qsf + -physyn.qsf): high-performance effort,
+# register duplication, and fitter-only physical synthesis. All are
+# sequentially equivalent; none changes RTL behaviour.
+set_global_assignment -name OPTIMIZATION_MODE "HIGH PERFORMANCE EFFORT"
+set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_DUPLICATION ON
+set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC ON
+set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING ON
+set_global_assignment -name PHYSICAL_SYNTHESIS_EFFORT EXTRA

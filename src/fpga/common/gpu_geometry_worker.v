@@ -28,7 +28,11 @@ localparam HEADER=0, SPACE=1, COPY=2, LOAD=3, MAC_ADDR=4,
     SY_START=21, SY_WAIT=22, SY_ADD=23, SY_CLAMP=24, EMIT=25, COMMIT=26,
     CULL_A=27, CULL_B=28, CULL_C=29, CULL_D=30, CULL_E=31, CULL_F=32,
     CULL_G=33, CULL_H=34, CULL_I=35, CULL_J=36, TRI_HEADER=37, TRI_WORD=38,
-    DECODE=39;
+    DECODE=39
+`ifdef INCLUDE_GEOM_CULL_PIPE
+    , CULL_K=40
+`endif
+    ;
 localparam PASS=0, OBJECT=1, RAW=2, CLIP=3, CULL=4
 `ifdef INCLUDE_HLP_WIDE
     , WIDE=5 // Half-Life 0x5d: Q24.8 positions, >>22 matrix scale
@@ -77,6 +81,12 @@ wire signed [16:0] dx2 = $signed({point_q[15],point_q[15:0]})
 wire signed [16:0] dy2 = $signed({point_q[31],point_q[31:16]})
                              - $signed({point0[31],point0[31:16]});
 wire signed [34:0] determinant = $signed(accumulator[34:0]) - $signed(product[34:0]);
+`ifdef INCLUDE_GEOM_CULL_PIPE
+// Timing only, same output: the determinant's zero/sign tests are registered
+// in CULL_J and the cull decision is taken in CULL_K, one cycle later, so the
+// multiplier output no longer reaches the state register in one cycle.
+reg det_zero_q, det_neg_q;
+`endif
 wire [32:0] trial = {remainder, quotient[38]};
 wire subtract = trial >= {1'b0, divisor};
 wire [38:0] next_quotient = {quotient[37:0], subtract};
@@ -408,9 +418,19 @@ ratio <= product[47:16];
             CULL_G: state <= CULL_H;
             CULL_H: begin accumulator <= product; mul_a <= vx; mul_b <= dy1; state <= CULL_I; end
             CULL_I: state <= CULL_J;
+`ifdef INCLUDE_GEOM_CULL_PIPE
+            CULL_J: begin
+                det_zero_q <= determinant == 0; det_neg_q <= determinant[34];
+                state <= CULL_K;
+            end
+            CULL_K: state <= (det_zero_q
+                            || (triangle[15] && det_neg_q)
+                            || (triangle[16] && !det_neg_q)) ? COMMIT : TRI_HEADER;
+`else
             CULL_J: state <= (determinant == 0
                             || (triangle[15] && determinant[34])
                             || (triangle[16] && !determinant[34])) ? COMMIT : TRI_HEADER;
+`endif
             TRI_HEADER: state <= TRI_WORD;
             TRI_WORD: state <= COMMIT;
             COMMIT: begin

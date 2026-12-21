@@ -3,8 +3,8 @@
 // quake2), the platform base of the deployed Half-Life core: a scheduled
 // position ALU and RAM-backed snapshots replace duplicated registers.
 // Ports, voices, formats, loops, ramps, groups and processing match the
-// HEAD mixer; the mix-down is HEAD's /4. Included from common/os30/
-// audio_mixer.v under INCLUDE_AUDIO_MIXER_COMPACT only.
+// full mixer, including /4 mix-down. All Pocket variants may select
+// INCLUDE_AUDIO_MIXER_BANK for one immutable PCM line per voice.
 module audio_mixer (
     input wire clk,
     input wire reset_n,
@@ -129,13 +129,17 @@ wire [31:0] vtbl_a_q;
 wire [31:0] vtbl_cpu_q;
 wire [31:0] vtbl_fsm_q;
 
+`ifdef INCLUDE_AUDIO_MIXER_BANK
+// Only the position and gain states consume this port.
+assign vtbl_a_q = vtbl_fsm_q;
+`else
 wire is_fsm_field =
     (vtbl_a_addr[3:0] == VTBL_POS_INT)  ||
     (vtbl_a_addr[3:0] == VTBL_POS_FRAC) ||
     (vtbl_a_addr[3:0] == VTBL_VOL_LR);
 
 assign vtbl_a_q = is_fsm_field ? vtbl_fsm_q : vtbl_cpu_q;
-
+`endif
 wire [8:0]  vtbl_b_addr = {voice_sel, voice_field};
 wire [31:0] vtbl_b_data = voice_wdata;
 wire        is_cpu_field =
@@ -242,6 +246,89 @@ always @(posedge clk) begin
     if (vtbl_cpu_b_wr)
         vtbl_cpu_mem[vtbl_b_addr] <= vtbl_b_data;
 end
+`ifdef INCLUDE_AUDIO_MIXER_BANK
+// Explicit synchronous read. Repeat LEN when the stream/loop pipeline
+// needs it over several states. The CPU port has write-first behaviour.
+reg [3:0] cpu_rd_field;
+always @* begin
+    case (state)
+        S_START_SAMPLE: cpu_rd_field = VTBL_CTRL;
+        S_RD_BASE_W: cpu_rd_field = VTBL_VOL_RATE;
+        S_RD_VOL_RATE: cpu_rd_field = VTBL_LOOP_END;
+        S_RD_LOOP_END: cpu_rd_field = VTBL_LOOP_START;
+        S_RD_LSTART_W: cpu_rd_field = cur_stream ? VTBL_WPTR : VTBL_LEN;
+        S_FETCH_TAP0_CALC, S_FETCH_TAP0_R: cpu_rd_field = VTBL_ADDR;
+        S_LERP_MIX: cpu_rd_field = VTBL_RATE;
+        S_RAMP_STEP: cpu_rd_field = VTBL_VOL_TARGET;
+        default: cpu_rd_field = VTBL_LEN;
+    endcase
+end
+wire [8:0] cpu_rd_index = {cur_voice,cpu_rd_field};
+reg [31:0] cpu_read_q;
+reg cpu_forward;
+reg [31:0] cpu_wdata_r;
+always @(posedge clk) begin
+    cpu_read_q <= vtbl_cpu_mem[cpu_rd_index];
+    cpu_forward <= vtbl_cpu_b_wr && vtbl_b_addr == cpu_rd_index;
+    cpu_wdata_r <= vtbl_b_data;
+end
+assign vtbl_cpu_q = cpu_forward ? cpu_wdata_r : cpu_read_q;
+
+// A voice owns eight 32-bit sample words. The unused fourth word of its
+// mutable record holds the physical SDRAM tag. Both RAMs read in one cycle.
+// The FSM and queued CPU writes never use the write port during tag commit.
+localparam S_LINE_FILL = 6'd44, S_LINE_TAG = 6'd45;
+reg [2:0] fill_index;
+reg line_allowed, line_hit, line_cancel;
+reg [31:0] line_valid;
+reg line_use;
+wire line_write = state == S_LINE_FILL && m_rvalid && m_rready;
+wire tag_write = state == S_LINE_TAG && !line_cancel && !cur_cancel;
+wire invalidate = voice_wr && (voice_field == VTBL_CTRL ||
+                               voice_field == VTBL_ADDR || voice_field == VTBL_POS_INT);
+wire invalidate_self = invalidate && voice_sel == cur_voice;
+wire line_cross = burst_mode_2beat && (&tap_byte_addr[4:2]);
+wire can_use_line = line_allowed && !line_cross && !burst_mode_seam &&
+                    !line_cancel && !invalidate_self;
+
+// Invalidate on any rebinding, even if the new bank reuses the old address.
+// Drain outstanding reads, but never publish a partial or superseded fill.
+always @(posedge clk) begin
+    if (!reset_n) begin
+        line_valid <= 32'd0;
+        line_cancel <= 1'b0;
+    end else begin
+        if (state == S_START_SAMPLE)
+            line_cancel <= 1'b0;
+        else if (invalidate_self || (line_write &&
+                 (m_rresp != 2'b00 || m_rlast != (fill_index == 3'd7))))
+            line_cancel <= 1'b1;
+        if (line_write) line_valid[cur_voice] <= 1'b0;
+        if (tag_write) line_valid[cur_voice] <= 1'b1;
+        if (invalidate) line_valid[voice_sel] <= 1'b0;
+    end
+end
+
+wire [6:0] slot_write = tag_write ? {cur_voice, 2'b11} :
+                        {vtbl_fsm_addr_a[8:4], vtbl_fsm_addr_a[1:0]};
+wire [31:0] slot_data = tag_write ? {11'd0, tap_byte_addr[25:5]} : vtbl_fsm_data_a;
+wire [1:0] slot_read = state == S_CHECK_ACTIVE ? 2'd0 :
+                       state == S_RD_POS_W ? 2'd1 : state == S_RD_BASE ? 2'd2 : 2'd3;
+wire [2:0] sample_word = tap_byte_addr[4:2];
+wire [2:0] next_word = state == S_FETCH_TAP0_R ? sample_word + 1'b1 : sample_word;
+(* ramstyle = "M10K, no_rw_check" *) reg [31:0] vtbl_fsm_mem [0:127] /*verilator public_flat_rw*/;
+(* ramstyle = "M10K, no_rw_check" *) reg [31:0] pcm [0:255];
+reg [31:0] table_result, line_q;
+always @(posedge clk) begin
+    if (tag_write || vtbl_fsm_wren_a) vtbl_fsm_mem[slot_write] <= slot_data;
+    if (line_write) pcm[{cur_voice, fill_index}] <= m_rdata;
+    table_result <= vtbl_fsm_mem[{cur_voice, slot_read}];
+    line_q <= pcm[{cur_voice, next_word}];
+end
+assign vtbl_fsm_q = table_result;
+wire [31:0] tap_data = line_use ? line_q : m_rdata;
+wire draining_line = state == S_LINE_FILL;
+`else
 assign vtbl_cpu_q = vtbl_cpu_mem[vtbl_a_addr];
 
 // Only POS_INT (4), POS_FRAC (5), and VOL_LR (6) live here. Their low
@@ -260,6 +347,10 @@ always @(posedge clk) begin
         vtbl_fsm_mem[vtbl_fsm_wr_index] <= vtbl_fsm_data_a;
 end
 assign vtbl_fsm_q = vtbl_fsm_mem[vtbl_fsm_rd_index];
+wire line_use = 1'b0;
+wire draining_line = 1'b0;
+wire [31:0] tap_data = m_rdata;
+`endif
 
 // Shadow active bit — updated when CPU writes CTRL (bit 0), or when
 // the FSM retires a one-shot voice (voice_end_clear_mask pulses high
@@ -718,6 +809,10 @@ always @(posedge clk) begin
     if (!reset_n) begin
         state            <= S_IDLE;
         cur_voice        <= 5'd0;
+`ifdef INCLUDE_AUDIO_MIXER_BANK
+        line_use <= 1'b0;
+        fill_index <= 3'd0;
+`endif
         accum_l          <= {ACCUM_W{1'b0}};
         accum_r          <= {ACCUM_W{1'b0}};
         m_arvalid        <= 1'b0;
@@ -736,7 +831,7 @@ always @(posedge clk) begin
     end else if (cur_cancel && state != S_IDLE && state != S_START_SAMPLE &&
                  state != S_NEXT_VOICE && state != S_OUTPUT &&
                  state != S_FETCH_TAP0_R && state != S_FETCH_TAP1_R &&
-                 state != S_FETCH_SEAM_R) begin
+                 state != S_FETCH_SEAM_R && !draining_line) begin
         // Drain any issued AXI read before discarding a stopped/rearmed pass.
         // Queued start state is committed only after the scan reaches IDLE.
         state <= S_NEXT_VOICE;
@@ -774,6 +869,10 @@ always @(posedge clk) begin
     // Voice-field read pipeline. The packed table keeps the public
     // 16-word-per-voice ABI while avoiding one physical RAM per field.
     S_RD_CTRL_W: begin
+`ifdef INCLUDE_AUDIO_MIXER_BANK
+        // CTRL[4] is opt-in. Never retain producer-owned ring data.
+        line_allowed <= vtbl_cpu_q[4] && !vtbl_cpu_q[3];
+`endif
         cur_ctrl <= vtbl_cpu_q[3:0];
         state    <= S_CHECK_ACTIVE;
     end
@@ -902,6 +1001,12 @@ always @(posedge clk) begin
     // TAP0_AR / TAP0_R / TAP1_R: drive AR with chosen ARLEN, receive
     //                            beat 0, optionally receive beat 1.
     S_FETCH_TAP0_CALC: begin
+`ifdef INCLUDE_AUDIO_MIXER_BANK
+        // A 32-byte refill stays inside the sample even at unaligned ends
+        // if at least 16 mono frames precede and follow the current frame.
+        // position_alu = pos - length. [-16,-1] has all ones in [22:4].
+        line_allowed <= line_allowed && (|cur_pos_int[21:4]) && !(&position_alu[22:4]);
+`endif
         // LOOP_START and LOOP_END are already captured. The first consumer
         // is two states later; stream starvation skips every consumer.
         // Keep RAM bypass and shared-ALU selection out of this comparison.
@@ -917,6 +1022,9 @@ always @(posedge clk) begin
         end
     end
     S_FETCH_BASE: begin
+`ifdef INCLUDE_AUDIO_MIXER_BANK
+        line_allowed <= line_allowed && voice_base[1:0] == 2'b00;
+`endif
         tap_byte_addr <= samp_addr_shared;
         m_araddr <= word_aligned(samp_addr_shared);
         vtbl_a_addr <= {cur_voice, VTBL_LEN};
@@ -942,37 +1050,94 @@ always @(posedge clk) begin
     // advance path end the voice.
     S_FETCH_TAP1_MODE: begin : burst_mode_blk
         reg clamp_after_wrap;
+`ifdef INCLUDE_AUDIO_MIXER_BANK
+        // With zero fraction tap1 contributes nothing, even on a loop seam.
+        clamp_after_wrap = !position_alu[22] || cur_pos_frac == 16'd0;
+        line_hit <= line_valid[cur_voice] && vtbl_fsm_q[20:0] == tap_byte_addr[25:5];
+`else
         clamp_after_wrap = (!position_alu[22]);
+`endif
         // Mode encoding (mutually exclusive):
         //   _2beat : contiguous + needs separate words for tap0/tap1
         //   _seam  : loop wrap with valid (in-range) loop_start
-        //   _dup   : clamp at sample end (one-shot voice ending)
-        //   (none) : contiguous + mono pos_even (share-from-beat-0)
+        //   _dup   : tap1 is unnecessary
+        //   (none) : contiguous + mono lower half (share-from-beat-0)
+`ifdef INCLUDE_AUDIO_MIXER_BANK
+        // A mono allocation may start in the high half of a word.
+        burst_mode_2beat <= !tap_wrap_only && !clamp_after_wrap
+                            && (cur_stereo || tap_byte_addr[1]);
+`else
         burst_mode_2beat <= !tap_wrap_only && !clamp_after_wrap
                             && (cur_stereo || cur_pos_int[0]);
+`endif
         burst_mode_seam  <= tap_wrap_only && !clamp_after_wrap;
         burst_mode_dup   <= clamp_after_wrap;
+`ifdef INCLUDE_AUDIO_MIXER_BANK
+        // Skip reads only at zero *current* gain. Still advance and ramp.
+        state <= (cur_vol_l == 0 && cur_vol_r == 0) ? S_LERP_INTERP : S_FETCH_TAP0_AR;
+`else
         state            <= S_FETCH_TAP0_AR;
+`endif
     end
 
     S_FETCH_TAP0_AR: begin
+`ifdef INCLUDE_AUDIO_MIXER_BANK
+        line_use <= can_use_line;
+        if (!can_use_line) begin
+            m_arlen <= burst_mode_2beat ? 8'd1 : 8'd0;
+            m_arvalid <= 1'b1;
+            state <= S_FETCH_TAP0_R;
+        end else if (line_hit) begin
+            state <= S_FETCH_TAP0_R;
+        end else begin
+            m_araddr[4:0] <= 5'd0;
+            m_arlen <= 8'd7;
+            fill_index <= 3'd0;
+            m_arvalid <= 1'b1;
+            state <= S_LINE_FILL;
+        end
+    end
+
+    S_LINE_FILL: begin
+        if (m_arvalid && m_arready) m_arvalid <= 1'b0;
+        m_rready <= 1'b1;
+        if (line_write) begin
+            fill_index <= fill_index + 1'b1;
+            if (m_rlast) begin
+                m_rready <= 1'b0;
+                state <= S_LINE_TAG;
+            end
+        end
+    end
+
+    // Allow one cycle for the synchronous PCM read after the last write.
+    // On a bad fill, line_cancel forces a normal one/two-word read instead.
+    S_LINE_TAG: begin
+        if (line_cancel) begin
+            m_araddr <= word_aligned(tap_byte_addr);
+            state <= S_FETCH_TAP0_AR;
+        end else begin
+            state <= S_FETCH_TAP0_R;
+        end
+`else
         m_arlen   <= burst_mode_2beat ? 8'd1 : 8'd0;
         m_arvalid <= 1'b1;
         state     <= S_FETCH_TAP0_R;
+`endif
     end
 
     S_FETCH_TAP0_R: begin : fetch_tap0_r_blk
         reg signed [15:0] beat0_l, beat0_r;
         if (m_arvalid && m_arready) m_arvalid <= 1'b0;
-        m_rready <= 1'b1;
-        if (m_rvalid && m_rready) begin
+        m_rready <= !line_use;
+        if (line_use || (m_rvalid && m_rready)) begin
             // Beat 0 always holds tap0.  For mono, low/high half pick by
             // tap_byte_addr[1].  For stereo, low word is L, high word R.
             if (cur_stereo) begin
-                beat0_l = $signed(m_rdata[15:0]);
-                beat0_r = $signed(m_rdata[31:16]);
+                beat0_l = $signed(tap_data[15:0]);
+                beat0_r = $signed(tap_data[31:16]);
             end else begin
-                beat0_l = extract_sample16(m_rdata, tap_byte_addr[1]);
+                beat0_l = extract_sample16(tap_data, tap_byte_addr[1]);
                 beat0_r = beat0_l;
             end
             tap0_l <= beat0_l;
@@ -989,8 +1154,7 @@ always @(posedge clk) begin
                 vtbl_a_addr <= {cur_voice, VTBL_ADDR};
                 state    <= S_FETCH_SEAM_AR;
             end else if (burst_mode_dup) begin
-                // Clamp at sample end (one-shot voice).  No interp
-                // needed; tap1 = tap0.  Voice ends this sample.
+                // Duplicate tap0 for the end clamp or an integral position.
                 tap1_l <= beat0_l;
                 tap1_r <= beat0_r;
                 m_rready <= 1'b0;
@@ -1003,9 +1167,9 @@ always @(posedge clk) begin
                 m_rready <= 1'b0;
                 state    <= S_LERP_INTERP;
             end else begin
-                // Mono pos_even — tap1 is the OTHER half of beat 0.
-                tap1_l <= extract_sample16(m_rdata, ~tap_byte_addr[1]);
-                tap1_r <= extract_sample16(m_rdata, ~tap_byte_addr[1]);
+                // Mono lower half — tap1 is the OTHER half of beat 0.
+                tap1_l <= extract_sample16(tap_data, ~tap_byte_addr[1]);
+                tap1_r <= extract_sample16(tap_data, ~tap_byte_addr[1]);
                 m_rready <= 1'b0;
                 state    <= S_LERP_INTERP;
             end
@@ -1044,20 +1208,18 @@ always @(posedge clk) begin
     end
 
     // S_FETCH_TAP1_R — beat 1 of the burst.  Only entered when
-    // burst_mode_2beat (stereo or mono pos_odd, no wrap).
+    // burst_mode_2beat (stereo or mono upper half, no wrap).
     S_FETCH_TAP1_R: begin
-        m_rready <= 1'b1;
-        if (m_rvalid && m_rready) begin
+        m_rready <= !line_use;
+        if (line_use || (m_rvalid && m_rready)) begin
             if (cur_stereo) begin
                 // Beat 1 = stereo pair at pos+1.
-                tap1_l <= $signed(m_rdata[15:0]);
-                tap1_r <= $signed(m_rdata[31:16]);
+                tap1_l <= $signed(tap_data[15:0]);
+                tap1_r <= $signed(tap_data[31:16]);
             end else begin
-                // Mono pos_odd — beat 1 is next word; tap1 sits in its
-                // low half (byte addr (pos+1)*2 has bit[1]=0 when
-                // pos[0]==1).
-                tap1_l <= extract_sample16(m_rdata, 1'b0);
-                tap1_r <= extract_sample16(m_rdata, 1'b0);
+                // The next mono tap is in the low half of the next word.
+                tap1_l <= extract_sample16(tap_data, 1'b0);
+                tap1_r <= extract_sample16(tap_data, 1'b0);
             end
             m_rready <= 1'b0;
             state    <= S_LERP_INTERP;
@@ -1110,8 +1272,14 @@ always @(posedge clk) begin
             // bounds. No per-voice saturation/magnitude comparators needed.
             scaled_l = lerp_l_reg * $signed({1'b0, cur_vol_l});
             scaled_r = lerp_r_reg * $signed({1'b0, cur_vol_r});
+`ifdef INCLUDE_AUDIO_MIXER_BANK
+            // Taps can be uninitialized when starting a muted voice.
+            if (cur_vol_l != 0) accum_l <= accum_l + $signed(scaled_l[23:8]);
+            if (cur_vol_r != 0) accum_r <= accum_r + $signed(scaled_r[23:8]);
+`else
             accum_l <= accum_l + $signed(scaled_l[23:8]);
             accum_r <= accum_r + $signed(scaled_r[23:8]);
+`endif
             vtbl_a_addr <= {cur_voice, VTBL_RATE};
             state   <= S_ADV_FRAC;
         end

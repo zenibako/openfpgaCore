@@ -35,6 +35,8 @@ def main():
     if "static int async_quarantine_gate(" in source:
         routines += ["async_quarantine_gate"]
     routines += ["async_gate", "of_file_read_async", "of_file_async_irq_service"]
+    if "static void async_try_complete(" in source:
+        routines += ["async_try_complete"]
     if "static void async_abort_pending_save(" in source:
         routines += ["async_abort_pending_save"]
     routines += ["of_file_async_poll", "of_file_async_tick", "of_file_async_busy", "of_file_cram0_quiet"]
@@ -64,6 +66,7 @@ def main():
 #define ASYNC_AGE_LIMIT_MS 2000u
 #define DS_CMD_READ 1u
 #define of_term_printf(...) ((void)0)
+static void fence(void) {}
 static uint32_t DS_STATUS, IRQ_MASK, CRAM0_MODE, TIMER_CTRL;
 static uint32_t DS_SLOT_ID, DS_SLOT_OFFSET, DS_BRIDGE_ADDR, DS_LENGTH;
 static int async_token_counter, bridge_warmup_active = 1;

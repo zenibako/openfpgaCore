@@ -1,7 +1,7 @@
 /* Drive the real of_video_acquire_next against a modelled GPU flip, display
  * swap slot and vsync IRQ (gpu_core / axi_periph_slave semantics): a slow
- * GPU, back-to-back flips, a paused system menu, a wedged flip and a caller
- * with interrupts off.  check_video_acquire.py substitutes the RV32 asm. */
+ * GPU, back-to-back flips, a paused system menu, a wedged flip and delayed
+ * presentation IRQs.  check_video_acquire.py substitutes the RV32 asm. */
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -31,8 +31,14 @@ static uint64_t read_cycles(void) { return now; }
 /* Replacements for video.c's asm sites. */
 static uint32_t mock_mstatus = 0x8u;                 /* MIE */
 static void mock_fence(void) { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
-static uint32_t mock_csrrci_mie(void) { uint32_t p = mock_mstatus; mock_mstatus &= ~0x8u; return p; }
-static void mock_csrrsi_mie(void) { mock_mstatus |= 0x8u; }
+static void interrupt_at_kick(void);
+static uint32_t mock_csrrci_mie(void) {
+    interrupt_at_kick();
+    uint32_t p = mock_mstatus;
+    mock_mstatus &= ~0x8u;
+    return p;
+}
+static void mock_csrrsi_mie(void) { mock_mstatus |= 0x8u; interrupt_at_kick(); }
 
 void of_cache_clean_range(void *addr, uint32_t size) { (void)addr; (void)size; }
 int  of_analogizer_is_enabled(void) { return 0; }
@@ -54,7 +60,7 @@ static int      menu_open;                           /* video_frozen */
 static uint64_t menu_close_at = UINT64_MAX;
 static unsigned cpu_kicks, irqs;
 static int      in_irq;
-static volatile uint32_t swap_shadow, swap_composed, fence_shadow, zero_reg;
+static volatile uint32_t swap_shadow, swap_composed, fence_shadow, vsync_pending;
 static volatile uint32_t other_regs[256];
 
 static void hw_step(void) {
@@ -76,15 +82,17 @@ static void hw_step(void) {
         if (menu_open)
             continue;                                /* no consume, no vsync IRQ */
         if (hw_pending) { hw_display = hw_ready; hw_pending = 0; }
-        if ((mock_mstatus & 0x8u) && !in_irq) {
-            in_irq = 1;
-            irqs++;
-            uint32_t saved = mock_mstatus;
-            mock_mstatus &= ~0x8u;
-            of_video_vsync_irq_service();
-            mock_mstatus = saved;
-            in_irq = 0;
-        }
+        vsync_pending = 1;
+    }
+    if (vsync_pending && (mock_mstatus & 0x8u) && !in_irq) {
+        in_irq = 1;
+        irqs++;
+        uint32_t saved = mock_mstatus;
+        mock_mstatus &= ~0x8u;
+        vsync_pending = 0;                           /* irq.c clears W1C first */
+        of_video_vsync_irq_service();
+        mock_mstatus = saved;
+        in_irq = 0;
     }
 }
 
@@ -95,13 +103,14 @@ static volatile uint32_t *mock_reg(uintptr_t addr) {
         return &swap_shadow;
     }
     if (addr == FENCE_ADDR) { fence_shadow = fence_value; return &fence_shadow; }
-    if (addr == VSYNC_PENDING_ADDR) { zero_reg = 0; return &zero_reg; }
+    if (addr == VSYNC_PENDING_ADDR) return &vsync_pending;
     return &other_regs[(addr >> 2) & 255u];
 }
 
 /* Display 0, previous frame fully presented, app drawing into buffer 1. */
 static void reset(void) {
     hw_display = 0; hw_ready = 0; hw_pending = 0; flip_queued = 0;
+    vsync_pending = 0;
     menu_open = 0; menu_close_at = UINT64_MAX; mock_mstatus = 0x8u;
     buf_display = 0; buf_draw = 1; buf_ready = -1; swap_kicked = 0;
     cpu_kicks = 0;
@@ -119,6 +128,119 @@ static int acquire(uint32_t idx, uint64_t *elapsed) {
     *elapsed = now - t0;
     assert(next >= 0 && next < 3 && (uint32_t)next != idx && next != buf_display);
     return next;
+}
+
+static void advance_vblank(void) {
+    now = next_vblank - ACCESS_CYCLES;
+    hw_step();
+}
+
+/* Deliver VSYNC at the first interruptible boundary after the CPU store. */
+static int interrupt_cpu_kick;
+static void interrupt_at_kick(void) {
+    if (interrupt_cpu_kick && (mock_mstatus & 0x8u) && swap_shadow != swap_composed) {
+        interrupt_cpu_kick = 0;
+        advance_vblank();
+    }
+}
+
+static void reset_presentation(int fixed) {
+    reset();
+    next_vblank = now + VBLANK_CYCLES;
+    CONT1_KEY = CONT_TYPE_POCKET_BUILTIN << 28;
+    vrr_ready_period_cycles = 0;
+    vrr_update_cadence_from_period();
+    of_video_set_refresh_vtotal(fixed ? VIDEO_VTOTAL_60HZ : 0);
+}
+
+static void check_presentation(int overlap, int delayed, int fixed) {
+    uint64_t t;
+    of_video_timing_t before, after;
+    uint32_t expected_total = VIDEO_VTOTAL_60HZ + (fixed ? 0u : VRR_LATE_STRETCH_LINES);
+    reset_presentation(fixed);
+    of_video_get_timing(&before);
+    queue_flip(1, 0);
+    assert(acquire(1, &t) == 2);
+    assert(hw_pending && timing_present_count == before.present_count);
+
+    /* B replaces A. With overlap the GPU queues C before software sees B. */
+    if (overlap)
+        queue_flip(2, 0);
+    if (delayed)
+        mock_mstatus = 0;
+    advance_vblank();
+    if (delayed) {
+        /* Poll while the interrupt is latched but cannot run yet. */
+        if (overlap) {
+            /* Acquire C before servicing B's IRQ. Its refresh target must
+             * survive the delayed interrupt. */
+            assert(acquire(2, &t) == 0);
+            expected_total = VIDEO_VTOTAL;
+            assert(expected_total != vrr_late_v_total);
+        } else {
+            of_video_wait_flip();
+        }
+        of_video_get_timing(&after);
+        assert(!mock_mstatus && vsync_pending);
+        assert(after.vblank_count == before.vblank_count);
+        assert(after.present_count == before.present_count + 1);
+        mock_mstatus = 0x8u;
+        hw_step();
+    }
+    of_video_get_timing(&after);
+    assert(!vsync_pending && after.vblank_count == before.vblank_count + 1);
+    assert(hw_display == 1 && !!hw_pending == overlap);
+    assert(after.present_count == before.present_count + 1 && after.last_presented_idx == 1);
+    assert(after.last_flip_presented_us > before.last_vblank_us);
+    assert(after.last_flip_presented_us <= after.last_vblank_us);
+    assert(!vrr_recovery_fast && !vrr_repeat_phase);
+    assert(VIDEO_VTOTAL == expected_total);
+
+    if (!overlap)
+        queue_flip(2, 0);
+    if (!(delayed && overlap))
+        assert(acquire(2, &t) == 0);
+    assert(timing_present_count == after.present_count);
+    advance_vblank();
+    of_video_get_timing(&after);
+    assert(after.present_count == before.present_count + 2 && after.last_presented_idx == 2);
+    assert(after.last_flip_presented_us == after.last_vblank_us);
+    assert(!cpu_kicks);
+
+    /* A real repeat must still drive adaptive recovery exactly once. */
+    advance_vblank();
+    assert(timing_present_count == after.present_count);
+    assert(vrr_recovery_fast == !fixed);
+}
+
+static void check_early_vblank(void) {
+    uint64_t t;
+    reset_presentation(0);
+    advance_vblank();
+    assert(vrr_recovery_fast);
+    uint32_t before = timing_present_count;
+    queue_flip(1, 0);
+    assert(acquire(1, &t) == 2);
+    /* Hardware can still consume once after the IRQ, before visible video. */
+    hw_display = hw_ready;
+    hw_pending = 0;
+    of_video_wait_flip();
+    assert(!vrr_recovery_fast && timing_present_count == before + 1);
+    assert(timing_last_present_cycles == timing_last_vblank_cycles);
+    advance_vblank();
+    assert(vrr_recovery_fast && timing_present_count == before + 1);
+}
+
+static void check_cpu_flip(void) {
+    reset_presentation(0);
+    uint32_t before = timing_present_count;
+    interrupt_cpu_kick = 1;
+    of_video_flip();
+    assert(!interrupt_cpu_kick && cpu_kicks == 1 && hw_display == 1);
+    assert(timing_present_count == before + 1 && timing_last_presented_idx == 1);
+    assert(!vrr_recovery_fast && buf_ready == -1 && buf_draw != buf_display);
+    of_video_vsync();                                /* no-op swap */
+    assert(timing_present_count == before + 1 && vrr_recovery_fast);
 }
 
 int main(void) {
@@ -168,5 +290,13 @@ int main(void) {
     assert(cpu_kicks == 0 && fence_value == flip_token);
 
     puts("PASS: acquire waits for slow GPUs and paused menus, degrades only on a wedged flip");
+    check_presentation(0, 0, 0);
+    check_presentation(1, 0, 0);
+    check_presentation(1, 0, 1);
+    check_presentation(0, 1, 0);
+    check_presentation(1, 1, 0);
+    check_early_vblank();
+    check_cpu_flip();
+    puts("PASS: serial, overlapping, delayed IRQ and early-vblank flips count once, repeats recover");
     return 0;
 }
