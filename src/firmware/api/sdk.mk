@@ -149,7 +149,7 @@ LIBS = -Wl,--start-group -lc -lm -lgcc -Wl,--end-group
 OF_MIDI_SRC   = $(SDK_DIR)/of_midi.c
 # Fast memcpy/memmove/memset/memcmp (word-wide, cbo.inval line copies).
 # Its definitions take the place of musl's generic C ones; add
-# CFLAGS += -DOF_MEM_BRAM to put them in app BRAM (~1.5 KB).
+# CFLAGS += -DOF_MEM_BRAM to put them in app BRAM (~1.7 KB).
 OF_MEM_SRC    = $(SDK_DIR)/of_mem.c
 OF_CXXABI_SRC = $(SDK_DIR)/of_cxxabi.cpp
 
