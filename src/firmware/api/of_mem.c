@@ -211,6 +211,22 @@ OF_MEM_SECTION("memcpy")
 ".Lofc_small:\n"
 "    li      t1, 4\n"
 "    bltu    a2, t1, .Lofc_lt4z\n"
+/* 4..7 with both pointers word aligned (nearly every small call): one
+ * word, then 0..3 tail bytes. */
+"    or      t2, a0, a1\n"
+"    andi    t2, t2, 3\n"
+"    bnez    t2, .Lofc_small_b\n"
+"    lw      t2, 0(a1)\n"
+"    addi    a2, a2, -4\n"
+"    bnez    a2, .Lofc_small_wt\n"
+"    sw      t2, 0(a0)\n"
+"    ret\n"
+".Lofc_small_wt:\n"
+"    sw      t2, 0(a0)\n"   /* safe for memmove: co-aligned, so src >= dest + 4 */
+"    addi    a0, a0, 4\n"
+"    addi    a1, a1, 4\n"
+"    j       .Lofc_lt4\n"
+".Lofc_small_b:\n"
 /* 4..7: bytes 0..3 and n-4..n-1 (the two windows may overlap). */
 "    add     t6, a1, a2\n"
 "    lbu     t1, 0(a1)\n"
