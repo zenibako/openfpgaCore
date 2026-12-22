@@ -144,9 +144,13 @@ LIBS = -Wl,--start-group -lc -lm -lgcc -Wl,--end-group
 # ── Optional SDK helper sources ──────────────────────────────────────
 # Apps that need a particular subsystem can opt in by appending one of
 # these variables to SRCS / SRCS_CXX in their own Makefile, e.g.:
-#     SRCS     = main.c $(OF_MIDI_SRC)
+#     SRCS     = main.c $(OF_MIDI_SRC) $(OF_MEM_SRC)
 #     SRCS_CXX = main.cpp $(OF_CXXABI_SRC)
 OF_MIDI_SRC   = $(SDK_DIR)/of_midi.c
+# Fast memcpy/memmove/memset/memcmp (word-wide, cbo.inval line copies).
+# Its definitions take the place of musl's generic C ones; add
+# CFLAGS += -DOF_MEM_BRAM to put them in app BRAM (~1.5 KB).
+OF_MEM_SRC    = $(SDK_DIR)/of_mem.c
 OF_CXXABI_SRC = $(SDK_DIR)/of_cxxabi.cpp
 
 # ── Mandatory SDK runtime ────────────────────────────────────────────
