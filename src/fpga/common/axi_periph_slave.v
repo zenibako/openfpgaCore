@@ -122,7 +122,10 @@ module axi_periph_slave #(
     // answers bridge commands 0x00A0/0x00A4 and the OS completes them
     // through the SS_* registers in the CRAM0 page (0x4E000004..0x10).
     // Default 0: the registers read 0 and their logic folds away.
-    parameter INCLUDE_SAVESTATE = 0
+    parameter INCLUDE_SAVESTATE = 0,
+    // 0 when the target builds without gpu_core (Pocket EXCLUDE_GPU): every
+    // GPU bit in HW_FEATURES reads 0, whatever the parameters above say.
+    parameter INCLUDE_GPU = 1
 ) (
     input wire clk,
     input wire reset_n,
@@ -881,7 +884,11 @@ localparam [31:0] FEAT_LINK = 32'h0000_0000;
 // matching os.bin.
 localparam [31:0] HW_CONTRACT_REV = 32'd2;
 
+// All GPU capability bits: 4, 10..23 and 25..30.
+localparam [31:0] HW_FEATURES_GPU_MASK = 32'h7EFF_FC10;
+
 localparam [31:0] HW_FEATURES_RESOLVED =
+    ((INCLUDE_GPU != 0) ? 32'hFFFF_FFFF : ~HW_FEATURES_GPU_MASK) & (
     ((INCLUDE_SAVESTATE != 0) ? 32'h8000_0000 : 32'h0000_0000) // bit 31 OF_HW_SAVESTATE
     | 32'h0000_0001      // bit 0  OF_HW_MIXER: a 32-voice mixer is available (SET on
                        //        every target; SW-backed when bit 1 is clear)
@@ -978,7 +985,7 @@ localparam [31:0] HW_FEATURES_RESOLVED =
                        //        GPU mis-reads the biased-C/D payload words.
     | (INCLUDE_GPU_CLIP_LOAD ? 32'h2000_0000 : 32'h0000_0000)  // bit 29: OF_HW_GPU_CLIP_LOAD (0x56+0x54)
     | (INCLUDE_GPU_LIGHT     ? 32'h4000_0000 : 32'h0000_0000)  // bit 30: OF_HW_GPU_LIGHT (0x55/0x57)
-    | 32'h0100_0000;   // bit 24 OF_HW_SAVE_DT_WORD: SAVE_DT_WORD (0xC8)
+    | 32'h0100_0000);  // bit 24 OF_HW_SAVE_DT_WORD: SAVE_DT_WORD (0xC8)
                        //        entry-resolved nonvolatile size commits.
                        //        UNCONDITIONAL on new bitstreams; a new OS
                        //        probes this bit and falls back to the

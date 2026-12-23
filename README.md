@@ -22,7 +22,7 @@ about 10 minutes, once).
 ```bash
 make full                    # CPU, bootloader, OS and bitstream (default: pocket)
 make full TARGET=mister      # MiSTer core
-make build VARIANT=os30      # one Pocket variant bitstream (os20, os25, os30)
+make build VARIANT=os30      # one Pocket variant bitstream (os20, os20lite, os25, os30)
 make build VARIANT=os30 OS30_HALFLIFE=1   # os30 Half-Life profile (see variants/os30.mk)
 make firmware                # rebuild bootloader + os.bin into the last bitstream
 make sweep VARIANT=os30      # fitter seed search, stored in seeds/<variant>.seed
@@ -47,7 +47,7 @@ every app under a core supports save states or the ones that do ship as a
 core of their own.
 
 - `true`: the Pocket offers sleep and Memories (Create Memory, load a
-  Memory). On a bitstream with save-state support (`os20`, `os25`; not
+  Memory). On a bitstream with save-state support (`os20`, `os20lite`, `os25`; not
   `os30`) the OS forwards each request to the app.
 - `false`: Memories are greyed out and sleep powers the Pocket off, even on
   a bitstream with save-state support.

@@ -212,13 +212,14 @@ $(VEXII_OUT): $(VEXII_DIR)/../generate_vexii.sh \
               $(VEXII_DIR)/../factor_fetch_ready.pl \
               $(VEXII_DIR)/../retime_dcache_writes.pl \
               $(VEXII_DIR)/../retime_fpu_matches.pl \
-              $(if $(filter os20 os25,$(VEXII_CFG)),$(VEXII_DIR)/../retime_int_matches.pl) \
+              $(if $(filter os20 os20lite os25,$(VEXII_CFG)),$(VEXII_DIR)/../retime_int_matches.pl) \
               $(if $(filter os25,$(VEXII_CFG)),$(VEXII_DIR)/../retime_aligner_buffer.pl) \
               $(VEXII_DIR)/../retime_fetch_pipeline.pl \
               $(VEXII_DIR)/../optimize_os20_timing.pl \
               $(if $(filter os30 os30_c1a,$(VEXII_CFG)),$(VEXII_DIR)/../factor_os30_fp_rs3.pl $(VEXII_DIR)/../factor_os30_frontend.pl $(VEXII_DIR)/../os30-rvc-pipeline.patch $(VEXII_DIR)/../factor_os30_load_forward.pl $(VEXII_DIR)/../factor_os30_control_paths.pl $(VEXII_DIR)/../factor_os30_parallel_paths.pl $(VEXII_DIR)/../factor_os30_endpoint_paths.pl) \
               $(if $(filter os30_c1a,$(VEXII_CFG)),$(VEXII_DIR)/../configs/os30.cfg $(VEXII_DIR)/../factor_os30_c1a.pl $(VEXII_DIR)/../os30_c1a-factor.patch) \
-              $(if $(filter os20,$(VEXII_CFG)),$(VEXII_DIR)/../os20-lsu-dispatch.patch) \
+              $(if $(filter os20 os20lite,$(VEXII_CFG)),$(VEXII_DIR)/../os20-lsu-dispatch.patch) \
+              $(if $(filter os20lite,$(VEXII_CFG)),$(VEXII_DIR)/../configs/os20.cfg) \
               $(VEXII_DIR)/../configs/$(VEXII_CFG).cfg \
               $(wildcard $(VEXII_DIR)/../patches/*.patch) \
               | $(VEXII_DIR)/build.sbt $(VEXII_DIR)/ext/SpinalHDL/build.sbt

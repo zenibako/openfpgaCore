@@ -489,7 +489,7 @@
 #define   HW_FEAT_MIXER_HW      (1 << 1)   /* mixer is HW audio_mixer.v (clear → SW mixer) */
 #define   HW_FEAT_LINK          (1 << 2)
 #define   HW_FEAT_ANALOGIZER    (1 << 3)
-#define   HW_FEAT_GPU_SPAN      (1 << 4)   /* GPU span renderer (always set) */
+#define   HW_FEAT_GPU_SPAN      (1 << 4)   /* GPU span renderer (clear: core has no GPU) */
 #define   HW_FEAT_SAVE_SLOTS    (1 << 9)
 #define   HW_FEAT_GPU_FAST_TEX  (1 << 25)  /* dedicated fast texture memory present
                                             * (clear → tex_fast_size 0, SDRAM textures) */

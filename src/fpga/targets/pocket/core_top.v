@@ -2675,6 +2675,8 @@ assign video_hs = vidout_hs;
         // Save states / sleep (HW_FEATURES bit 31) — tracks the
         // savestate_ctrl instance above.
         .INCLUDE_SAVESTATE(`ifdef INCLUDE_SAVESTATE 1 `else 0 `endif),
+        // Without gpu_core every GPU capability bit reads 0 (os20lite).
+        .INCLUDE_GPU(`ifdef EXCLUDE_GPU 0 `else 1 `endif),
         .INCLUDE_COLUMN_LIST(`ifdef INCLUDE_COLUMN_LIST 1 `else 0 `endif),
         .INCLUDE_COMPACT_SPAN(`ifdef INCLUDE_COMPACT_SPAN 1 `else 0 `endif),
         // Fast texture memory advertisement (HW_FEATURES bit 25).  The CRAM1

@@ -210,7 +210,7 @@ fi
 # to a private copy for the same reason: every other variant keeps generating
 # from unchanged source.
 if [ "$OS20_LSU_DISPATCH" = 1 ]; then
-    [ "$VARIANT" = os20 ] || { echo "LSU/dispatch overlay is qualified only for os20" >&2; exit 1; }
+    [ "$FAMILY" = os20 ] || { echo "LSU/dispatch overlay is qualified only for os20" >&2; exit 1; }
     GENERATION_DIR=$(mktemp -d "$SCRIPT_DIR/.os20-lsu-dispatch.XXXXXXXX")
     cleanup_os20_source() { rm -rf -- "$GENERATION_DIR"; }
     trap cleanup_os20_source EXIT
