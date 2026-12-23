@@ -1319,6 +1319,22 @@ static void async_try_complete(void) {
     file_irq_restore(irq);
 }
 
+/* The save-state LOAD path calls this once the app has reached its load
+ * boundary.  The host answers no file read until its LOAD is answered, so an
+ * unfinished read here would never complete: fail it to the app and let the
+ * quarantine absorb the host's late transfer.  A read that has completed is
+ * delivered normally. */
+void of_file_async_abandon(void) {
+    (void)of_file_async_poll();
+    uint32_t irq = file_irq_save();
+    if (async_state.active && !async_state.copy_pending) {
+        async_state.quarantined = 1;
+        IRQ_MASK &= ~IRQ_MASK_DATASLOT;
+        async_finalize(OF_ERR_TIMEOUT);
+    }
+    file_irq_restore(irq);
+}
+
 int of_file_async_poll(void) {
     if (async_state.copy_pending)
         async_copy_drain();

@@ -24,6 +24,7 @@ def main():
 #define SS_VERSION 1u
 #define SS_HEADER_BYTES 32u
 #define SS_HOST_READ_TIMEOUT_MS 10000u
+#define SS_QUIESCE_TIMEOUT_MS 2000u
 #define CRAM0_MODE_CPU 1u
 #define CRAM0_MODE_BRIDGE 0u
 #define SS_ID_WORDS 4u
@@ -43,7 +44,7 @@ static int completions, hold_count, initial_hold;
 static int ss_present(void) { return 1; }
 static void fence(void) {}
 static int quiesce_ok = 1, refusals;
-static int ss_quiesce_files(void) { return quiesce_ok; }
+static int ss_quiesce_files(uint32_t timeout_ms) { (void)timeout_ms; return quiesce_ok; }
 static uint32_t ss_irq_save(void) { uint32_t p = mie; mie = 0; return p; }
 static void ss_irq_restore(uint32_t p) { mie = p; }
 static void of_save_begin_cpu(void) { ++hold_count; CRAM0_MODE = CRAM0_MODE_CPU; }

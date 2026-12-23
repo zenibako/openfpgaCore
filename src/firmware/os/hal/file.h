@@ -212,6 +212,11 @@ int of_file_cram0_quiet(void);
  * never finishes is failed with OF_ERR_TIMEOUT. */
 void of_file_async_wait_dma(void);
 
+/* Fail an async read the host cannot finish while it waits for a save-state
+ * LOAD to be answered; the bridge stays reserved until the late transfer has
+ * drained (Pocket; other targets do not implement it). */
+void of_file_async_abandon(void);
+
 /* App-visible CRAM0 staging memory for async file reads.  This prevents apps
  * from hardcoding CRAM0 addresses while keeping the bridge DMA target in the
  * region the hardware supports. */

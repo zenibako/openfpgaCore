@@ -24,6 +24,7 @@ def main():
 #include <string.h>
 #include "of_error.h"
 #define SS_DRAIN_TIMEOUT_MS 2000u
+#define SS_LOAD_READ_GRACE_MS 100u
 #define CRAM0_MODE_CPU 1u
 #define CRAM0_MODE_BRIDGE 0u
 #define DS_STATUS_WR_IDLE 1u
@@ -36,7 +37,13 @@ static uint32_t window[64];
 static int ss_pending, completions, last_ok, holds;
 static int ss_present(void) { return 1; }
 static void fence(void) {}
-static int ss_quiesce_files(void) { return 1; }
+static int busy_waits, abandons;   /* waits that end with a read still busy */
+static int ss_quiesce_files(uint32_t timeout_ms) {
+    assert(timeout_ms == SS_LOAD_READ_GRACE_MS);
+    if (!busy_waits) return 1;
+    --busy_waits; return 0;
+}
+static void of_file_async_abandon(void) { ++abandons; }
 static uint32_t ss_irq_save(void) { return 0; }
 static void ss_irq_restore(uint32_t p) { (void)p; }
 static uint32_t of_timer_get_ms(void) { return 0; }
@@ -112,6 +119,13 @@ int main(void) {
     host_writes(b);              assert(load() == (int)sizeof(payload));
     assert(of_savestate_set_id(a, 17) == OF_ERR_INVALID_PARAM);
     assert(of_savestate_set_id(NULL, 1) == OF_ERR_INVALID_PARAM);
+
+    /* The host serves no file read until the load is answered, so a read that
+     * is still waiting is abandoned and the load goes on; it is refused only
+     * if the file layer stays busy after that. */
+    assert(of_savestate_set_id(NULL, 0) == 0 && abandons == 0);
+    host_writes(a); busy_waits = 1; assert(load() == (int)sizeof(payload) && abandons == 1);
+    host_writes(a); busy_waits = 2; assert(load() == OF_ERR_BUSY && abandons == 2);
     puts("PASS: game id set/pad/clear, other game DENIED, damage IO, pre-id states load");
 }
 '''

@@ -39,7 +39,7 @@ def main():
         routines += ["async_try_complete"]
     if "static void async_abort_pending_save(" in source:
         routines += ["async_abort_pending_save"]
-    routines += ["of_file_async_poll", "of_file_async_tick", "of_file_async_busy", "of_file_cram0_quiet"]
+    routines += ["of_file_async_poll", "of_file_async_abandon", "of_file_async_tick", "of_file_async_busy", "of_file_cram0_quiet"]
     prelude = r'''
 #include <assert.h>
 #include <stdint.h>
@@ -164,8 +164,29 @@ int main(void) {
     assert(of_file_async_poll() == 1);
     assert(callbacks == 6 && last_token == sixth && last_result == 0);
     assert(memcmp(app_buffer, bounce_buffer, sizeof(app_buffer)) == 0);
+    /* A host waiting for a LOAD answer never finishes a read.  Polling alone
+     * leaves it busy for good when the app never arms the 1 kHz timer. */
+    DS_STATUS = DS_STATUS_READY | DS_STATUS_WR_IDLE;
+    TIMER_CTRL = 0; request = 2;
+    int seventh = issue();
+    for (int i = 0; i < 10000; ++i) assert(of_file_async_poll() == 0);
+    assert(of_file_async_busy());
+    of_file_async_abandon();
+    assert(!of_file_async_busy() && of_file_cram0_quiet());
+    assert(callbacks == 7 && last_token == seventh && last_result == OF_ERR_TIMEOUT);
+    assert(issue() == OF_ERR_BUSY);      /* the host still owes the transfer */
+    DS_STATUS = DS_STATUS_DONE | DS_STATUS_READY | DS_STATUS_WR_IDLE | DS_STATUS_IRQ_PENDING;
+    of_file_async_irq_service();
+    assert(callbacks == 7);              /* late completion is absorbed */
+    request = 0;
+    int eighth = issue(); assert(eighth > seventh);
+    DS_STATUS = DS_STATUS_DONE | DS_STATUS_READY | DS_STATUS_WR_IDLE;
+    of_file_async_abandon();             /* a completed read is delivered */
+    assert(callbacks == 8 && last_token == eighth && last_result == 0);
+    of_file_async_abandon();             /* idle: nothing to do */
+    assert(callbacks == 8);
     assert(polls > 0 && mie == 8u);
-    puts("PASS: SAVE abort, quarantine, late IRQ, LOAD, completion and age-out");
+    puts("PASS: SAVE abort, LOAD abandon, quarantine, late IRQ, LOAD, completion and age-out");
     return 0;
 }
 '''

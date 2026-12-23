@@ -32,7 +32,7 @@ static int of_file_async_poll(void) { ++polls; return 0; }
 ''' + function(source, "ss_quiesce_files") + r'''
 static int run(uint32_t start, uint32_t busy_polls) {
     clock_ms = start; polls = 0; idle_after = busy_polls;
-    return ss_quiesce_files();
+    return ss_quiesce_files(SS_QUIESCE_TIMEOUT_MS);
 }
 int main(void) {
     assert(run(0, 0) == 1 && polls == 0);               /* already idle */

@@ -49,6 +49,9 @@
 #define SS_LOAD_PICKUP_TIMEOUT_MS 30000u
 #define SS_DRAIN_TIMEOUT_MS      2000u
 #define SS_QUIESCE_TIMEOUT_MS    2000u
+/* A read already moving finishes well within this; one still unanswered is
+ * waiting on a host that is itself waiting for the LOAD. */
+#define SS_LOAD_READ_GRACE_MS    100u
 
 enum { SS_NONE = 0, SS_SAVE = 1, SS_LOAD = 2 };
 
@@ -186,10 +189,10 @@ static void ss_sample(void) {
  * the app's completion callback, and a streaming app (music) may submit its
  * next read from there, so the file layer need never go idle.  Returns 0 if
  * it is still busy at the deadline; the caller then refuses the request. */
-static int ss_quiesce_files(void) {
+static int ss_quiesce_files(uint32_t timeout_ms) {
     uint32_t t0 = of_timer_get_ms();
     while (of_file_async_busy() || !of_file_cram0_quiet()) {
-        if ((uint32_t)(of_timer_get_ms() - t0) >= SS_QUIESCE_TIMEOUT_MS)
+        if ((uint32_t)(of_timer_get_ms() - t0) >= timeout_ms)
             return 0;
         of_file_async_poll();
     }
@@ -336,7 +339,7 @@ int of_savestate_save(const void *blob, uint32_t len) {
         return OF_ERR_INVALID_PARAM;
     }
 
-    if (!ss_quiesce_files()) {
+    if (!ss_quiesce_files(SS_QUIESCE_TIMEOUT_MS)) {
         of_savestate_finish(0);
         return OF_ERR_BUSY;
     }
@@ -406,9 +409,15 @@ int of_savestate_load(void *buf, uint32_t cap) {
         return OF_ERR_INVALID_PARAM;
     }
 
-    if (!ss_quiesce_files()) {
-        of_savestate_finish(0);
-        return OF_ERR_BUSY;
+    /* The host serves no file read until this load is answered.  Without the
+     * 1 kHz timer (an app that never arms it) nothing ages such a read out
+     * either, so waiting for it refused every load that met one. */
+    if (!ss_quiesce_files(SS_LOAD_READ_GRACE_MS)) {
+        of_file_async_abandon();
+        if (!ss_quiesce_files(SS_LOAD_READ_GRACE_MS)) {
+            of_savestate_finish(0);
+            return OF_ERR_BUSY;
+        }
     }
 
     /* Let any blob words still queued in the bridge write FIFO land. */
