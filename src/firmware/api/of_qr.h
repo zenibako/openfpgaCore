@@ -139,10 +139,24 @@ static bool ofqr_payload_make(const char *prefix, size_t reserve, const uint8_t 
     return true;
 }
 
+/* Whether an alphanumeric payload of chars characters fits a code of
+ * max_version or lower at low error correction: the bit count qrcodegen
+ * checks, without building the symbol. Every payload is alphanumeric (the
+ * prefixes and base45 only use that set); qrcodegen may pick the denser
+ * numeric mode for a payload of digits only, which then fits too. */
+static bool ofqr_fits(size_t chars, int max_version) {
+    if (chars > OFQR_MAX_CHARS) return false;
+    int bits = 4 + numCharCountBits(qrcodegen_Mode_ALPHANUMERIC, max_version) +
+               calcSegmentBitLength(qrcodegen_Mode_ALPHANUMERIC, chars);
+    return bits >= 0 && bits <= getNumDataCodewords(max_version, qrcodegen_Ecc_LOW) * 8;
+}
+
 /* Compresses header + text + note and encodes it into qr->code within
  * max_version. reserve: payload room to keep for a longer prefix (so a fit
- * found while paginating still fits with the real prefix). False if it does
- * not fit or memory ran out (*no_memory). */
+ * found while paginating still fits with the real prefix). With qr NULL it
+ * only checks the fit: building the symbol (mask scoring above all) costs
+ * far more than the compression, and searches make many tries. False if it
+ * does not fit or memory ran out (*no_memory). */
 static bool ofqr_encode(of_qr_t *qr, const char *prefix, size_t reserve, const char *header, const char *text,
                         size_t len, const char *note, int max_version, bool *no_memory) {
     size_t header_len = header != NULL ? strlen(header) : 0;
@@ -172,6 +186,7 @@ static bool ofqr_encode(of_qr_t *qr, const char *prefix, size_t reserve, const c
     size_t real = strlen(ofqr_payload), padded = real;
     size_t plen = strlen(prefix);
     if (reserve > plen) padded += reserve - plen;
+    if (qr == NULL) return ofqr_fits(padded, max_version);
     if (padded > real) {
         if (padded > OFQR_MAX_CHARS) return false;
         static char probe[OFQR_MAX_CHARS + 1];
@@ -242,7 +257,7 @@ bool of_qr_make(of_qr_t *qr, const char *header, const char *text, size_t len, b
         size_t mid = low + (high - low) / 2;
         const char *from = keep_end ? text + len - mid : text;
         ofqr_cut_note(note, sizeof(note), keep_end, mid, len);
-        if (ofqr_encode(qr, "PQ1:", 0, header, from, mid, note, version, &no_memory)) {
+        if (ofqr_encode(NULL, "PQ1:", 0, header, from, mid, note, version, &no_memory)) {
             best = mid;
             any = true;
             low = mid + 1;
@@ -293,7 +308,6 @@ static int ofqr_page_layout(int width, int height) {
 }
 
 int of_qr_paginate(const char *text, size_t len, int width, int height, size_t *starts, int max_pages) {
-    static of_qr_t probe;
     if (max_pages > OF_QR_MAX_PAGES) max_pages = OF_QR_MAX_PAGES;
     if (max_pages < 1) return 0;
     int layout = ofqr_page_layout(width, height);
@@ -308,13 +322,13 @@ int of_qr_paginate(const char *text, size_t len, int width, int height, size_t *
         size_t low = 1, high = rest < OFQR_MAX_TEXT ? rest : OFQR_MAX_TEXT, best = 0;
         if (rest == 0) high = 0;
         /* Most pages are not the last: try the whole rest first. */
-        if (ofqr_encode(&probe, "PQ1:", OFQR_PAGE_PREFIX_MAX, NULL, text + at, high, NULL, version, &no_memory)) {
+        if (ofqr_encode(NULL, "PQ1:", OFQR_PAGE_PREFIX_MAX, NULL, text + at, high, NULL, version, &no_memory)) {
             best = high;
         } else {
             if (no_memory) return 0;
             while (low <= high) {
                 size_t mid = low + (high - low) / 2;
-                if (ofqr_encode(&probe, "PQ1:", OFQR_PAGE_PREFIX_MAX, NULL, text + at, mid, NULL, version,
+                if (ofqr_encode(NULL, "PQ1:", OFQR_PAGE_PREFIX_MAX, NULL, text + at, mid, NULL, version,
                                 &no_memory)) {
                     best = mid;
                     low = mid + 1;
@@ -329,7 +343,7 @@ int of_qr_paginate(const char *text, size_t len, int width, int height, size_t *
             while (cut > best / 2 && text[at + cut - 1] != '\n') cut--;
             /* A shorter text can compress worse: keep the cut only if it still fits. */
             if (cut > best / 2 && cut < best) {
-                if (ofqr_encode(&probe, "PQ1:", OFQR_PAGE_PREFIX_MAX, NULL, text + at, cut, NULL, version,
+                if (ofqr_encode(NULL, "PQ1:", OFQR_PAGE_PREFIX_MAX, NULL, text + at, cut, NULL, version,
                                 &no_memory))
                     best = cut;
                 else if (no_memory)
