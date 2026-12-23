@@ -40,7 +40,11 @@ static uint32_t mock_csrrci_mie(void) {
 }
 static void mock_csrrsi_mie(void) { mock_mstatus |= 0x8u; interrupt_at_kick(); }
 
-void of_cache_clean_range(void *addr, uint32_t size) { (void)addr; (void)size; }
+static void write_back_started(void);
+void of_cache_clean_range(void *addr, uint32_t size) {
+    (void)addr; (void)size;
+    write_back_started();
+}
 int  of_analogizer_is_enabled(void) { return 0; }
 void of_term_printf(const char *fmt, ...) { (void)fmt; }
 void of_term_set_display_mode(int mode) { (void)mode; }
@@ -144,6 +148,15 @@ static void interrupt_at_kick(void) {
     }
 }
 
+/* Deliver VSYNC while of_video_flip() writes the picture back. */
+static int vsync_in_write_back;
+static void write_back_started(void) {
+    if (vsync_in_write_back) {
+        vsync_in_write_back = 0;
+        advance_vblank();
+    }
+}
+
 static void reset_presentation(int fixed) {
     reset();
     next_vblank = now + VBLANK_CYCLES;
@@ -243,6 +256,27 @@ static void check_cpu_flip(void) {
     assert(timing_present_count == before + 1 && vrr_recovery_fast);
 }
 
+/* Two flips within one refresh, then a VSYNC during the second one's cache
+ * write-back: it shows the first picture.  The app must get the third buffer,
+ * not the one that just went on screen, also while the IRQ is still masked. */
+static void check_vsync_during_write_back(int masked) {
+    reset_presentation(0);
+    of_video_flip();
+    hw_step();                                       /* observe a trailing write */
+    assert(hw_display == 0 && hw_pending && hw_ready == 1 && buf_draw == 2);
+    vsync_in_write_back = 1;
+    if (masked)
+        mock_mstatus = 0;
+    uint8_t *next = of_video_flip();
+    hw_step();
+    assert(!vsync_in_write_back && hw_display == 1 && hw_pending && hw_ready == 2);
+    assert(vsync_pending == (uint32_t)masked);
+    assert(buf_draw == 0 && next == of_video_get_surface());
+    mock_mstatus = 0x8u;
+    advance_vblank();
+    assert(hw_display == 2 && buf_display == 2 && buf_ready == -1);
+}
+
 int main(void) {
     uint64_t t;
 
@@ -298,5 +332,8 @@ int main(void) {
     check_early_vblank();
     check_cpu_flip();
     puts("PASS: serial, overlapping, delayed IRQ and early-vblank flips count once, repeats recover");
+    check_vsync_during_write_back(0);
+    check_vsync_during_write_back(1);
+    puts("PASS: a vsync during a CPU flip's write-back never frees the buffer it puts on screen");
     return 0;
 }

@@ -1261,6 +1261,10 @@ uint8_t *of_video_flip(void) {
     dbg_flip_req_count++;
 #endif
     mark_buffer_ready(buf_draw, 1);
+    /* The write-back above takes long enough for a vsync to fall into it and
+     * show the buffer queued before this one.  Ask the hardware again: from
+     * here on only the buffer just queued can go on screen. */
+    sync_swap_state();
     buf_draw = pick_free_buffer();
     return (uint8_t *)fb_addr[buf_draw];
 }
