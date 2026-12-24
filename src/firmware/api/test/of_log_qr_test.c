@@ -170,6 +170,32 @@ static void test_deflate(void) {
     free(report);
 }
 
+/* The fit check the searches use agrees with building the code, at every
+ * version and on both sides of its capacity. */
+static void test_qr_fits(void) {
+    static char text[OFQR_MAX_CHARS + 2];
+    static uint8_t temp[qrcodegen_BUFFER_LEN_MAX], code[qrcodegen_BUFFER_LEN_MAX];
+    memset(text, 'A', sizeof(text) - 1);
+    for (int version = 1; version <= 40; version++) {
+        /* The most characters qrcodegen itself puts in this version. */
+        int capacity = 0, high = OFQR_MAX_CHARS + 1;
+        while (capacity < high) {
+            int n = capacity + (high - capacity + 1) / 2;
+            text[n] = '\0';
+            bool built = qrcodegen_encodeText(text, temp, code, qrcodegen_Ecc_LOW, qrcodegen_VERSION_MIN, version,
+                                              qrcodegen_Mask_0, false);
+            text[n] = 'A';
+            if (built) capacity = n;
+            else high = n - 1;
+        }
+        for (int n = capacity - 2; n <= capacity + 2; n++) {
+            if (n < 0) continue;
+            CHECK(ofqr_fits((size_t) n, version) == (n <= capacity), "fit check, version %d, %d chars (capacity %d)",
+                  version, n, capacity);
+        }
+    }
+}
+
 static void test_qr_whole(void) {
     static of_qr_t qr;
     char *report = make_report(5700, 2);
@@ -412,7 +438,8 @@ int main(int argc, char **argv) {
         test_log_run2(path);
     } else {
         test_deflate();
-        test_qr_whole();
+        test_qr_fits();
+    test_qr_whole();
         test_qr_cut();
         test_qr_pages();
         test_log_keep_earlier();
