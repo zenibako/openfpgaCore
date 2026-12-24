@@ -46,5 +46,5 @@ Path('bld').mkdir(exist_ok=True)
                          env=dict(os.environ, FAILED_GOAL='sweep'))
     assert run.returncode != 0
     assert (target / 'visits').read_text().splitlines() == [
-        'sweep:os20', 'sweep:os25', 'sweep:os30']
+        'sweep:os20', 'sweep:os20lite', 'sweep:os25', 'sweep:os30']
 print('PASS: Pocket prerequisite/install failures stop batches; sweeps retain failures')

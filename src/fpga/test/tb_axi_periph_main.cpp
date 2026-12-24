@@ -1245,10 +1245,13 @@ static void test_hw_features_readback() {
         (1u << 1) |   // HW mixer backend present (OF_HW_MIXER_HW; HAS_MIXER_HW default 1)
         (1u << 2) |   // link
         (1u << 3) |   // analogizer
+#ifndef GPU_TEST_NO_GPU
         (1u << 4) |   // GPU spans
+#endif
         (1u << 6) |   // MIDI
         (1u << 8) |   // FPU
         (1u << 9) |   // save slots
+#ifndef GPU_TEST_NO_GPU
 #ifndef GPU_TEST_NO_PERSPECTIVE
         (1u << 13) |  // GPU perspective spans
 #endif
@@ -1260,11 +1263,17 @@ static void test_hw_features_readback() {
         (1u << 16) |  // GPU param span z-write
         (1u << 17) |  // GPU param span z-test/write
 #endif
-        (1u << 18);   // GPU param span Q29 dynamic scale
+        (1u << 18) |  // GPU param span Q29 dynamic scale
+#endif
+        (1u << 24);   // SAVE_DT_WORD
 
     uint32_t features = mmio_read32(HW_FEATURES);
     check_eq("hw-features-required", features & REQUIRED, REQUIRED);
     check_eq("hw-features-no-triangle", features & (1u << 5), 0u);
+#ifdef GPU_TEST_NO_GPU
+    // Bits 4, 10..23 and 25..30: everything of_caps.h names OF_HW_GPU_*.
+    check_eq("hw-features-no-gpu", features & 0x7EFFFC10u, 0u);
+#endif
 #ifdef GPU_TEST_NO_PARAM_SPAN_LIST
     check_eq("hw-features-no-param-span-list", features & (1u << 15), 0u);
 #endif

@@ -67,7 +67,10 @@ extern "C" {
                                          * at boot; apps generally don't need it. */
 #define OF_HW_NET           (1 << 2)    /* Networking (link cable / serial / wifi) */
 #define OF_HW_ANALOGIZER    (1 << 3)    /* Analog video output */
-#define OF_HW_GPU_SPAN      (1 << 4)    /* GPU span renderer (always set) */
+#define OF_HW_GPU_SPAN      (1 << 4)    /* GPU span renderer.  Clear on a core built
+                                         * without the GPU (Pocket os20lite): do
+                                         * not call of_gpu_init() or submit GPU
+                                         * work there, fences never complete. */
 /* bit 5 reserved (free) */
 #define OF_HW_MIDI          (1 << 6)    /* MIDI playback (sample-based synth) */
 #define OF_HW_WIFI          (1 << 7)    /* Wireless networking */
@@ -258,7 +261,9 @@ struct of_capabilities {
      * pointers without hardcoding target addresses. Added in v2. */
     uint32_t sdram_base;            /* CPU base of cached SDRAM */
     uint32_t sdram_uncached_base;   /* CPU base of D-cache-bypass alias */
-    uint32_t gpu_base;              /* GPU MMIO window base (0 = no GPU) */
+    uint32_t gpu_base;              /* GPU MMIO window base (0 = no GPU).  Nonzero
+                                     * does not prove a GPU: check
+                                     * OF_HW_GPU_SPAN in hw_features. */
 
     /* v3: dedicated fast texture memory (a target-specific sync-burst chip).
      * Bytes available, 0 = none (textures stay in SDRAM, e.g. MiSTer).

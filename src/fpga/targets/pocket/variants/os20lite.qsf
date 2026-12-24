@@ -1,0 +1,6 @@
+# Same physical synthesis settings and 95 MHz PLL as os20 (variants/os20.qsf).
+set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC ON
+set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING ON
+set_global_assignment -name PHYSICAL_SYNTHESIS_EFFORT EXTRA
+set_global_assignment -name SDC_FILE variants/os20lite.sdc
+set_global_assignment -name VERILOG_FILE megafunctions/mf_pllram_95.v

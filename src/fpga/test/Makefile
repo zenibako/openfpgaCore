@@ -844,6 +844,7 @@ pocket_swap_defs = $(shell MAKEFLAGS= MFLAGS= $(MAKE) --no-print-directory -s \
 .PHONY: scanout-pocket-phase
 scanout-pocket-phase:
 	python3 check_pocket_lcd_phase.py --verilator $(VERILATOR) --sweep
+	python3 check_pocket_lcd_phase.py --verilator $(VERILATOR) --sweep --no-analog
 
 .PHONY: scanout-os20-optimized scanout-os25-optimized
 scanout-os20-optimized scanout-os25-optimized: scanout-%-optimized: $(POCKET_SWAP_DIR)%/Vtb_os30_swap
@@ -1679,6 +1680,18 @@ obj_dir_axi_periph_affine/V$(AXI_PERIPH_TOP): $(AXI_PERIPH_SRCS) $(AXI_PERIPH_CP
 		-GINCLUDE_PERSPECTIVE=0 -GINCLUDE_DEPTH=0 \
 		-CFLAGS "-DGPU_TEST_NO_PERSPECTIVE -DGPU_TEST_NO_DEPTH" \
 		--top-module $(AXI_PERIPH_TOP) --Mdir obj_dir_axi_periph_affine \
+		-I$(COMMON_DIR) $(AXI_PERIPH_SRCS) $(AXI_PERIPH_CPP)
+
+# os20lite has no gpu_core: every GPU capability bit must read 0.
+.PHONY: axi-periph-no-gpu
+axi-periph-no-gpu: obj_dir_axi_periph_no_gpu/V$(AXI_PERIPH_TOP)
+	./obj_dir_axi_periph_no_gpu/V$(AXI_PERIPH_TOP)
+
+obj_dir_axi_periph_no_gpu/V$(AXI_PERIPH_TOP): $(AXI_PERIPH_SRCS) $(AXI_PERIPH_CPP)
+	$(VERILATOR) $(VERILATOR_FLAGS) $(AXI_PERIPH_FLAGS) \
+		+define+INCLUDE_ANALOGIZER +define+INCLUDE_LINK \
+		-GINCLUDE_GPU=0 -CFLAGS "-DGPU_TEST_NO_GPU" \
+		--top-module $(AXI_PERIPH_TOP) --Mdir obj_dir_axi_periph_no_gpu \
 		-I$(COMMON_DIR) $(AXI_PERIPH_SRCS) $(AXI_PERIPH_CPP)
 
 # os30's triangle GPU keeps perspective/depth but omits long-form span lists.

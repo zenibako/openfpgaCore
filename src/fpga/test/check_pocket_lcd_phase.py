@@ -3,7 +3,9 @@
 """Compare Pocket LCD and dedicated analog scanout at the PLL's real 2:1 ratio.
 
 Run with the original /4 divider in its working startup phase. With --sweep
-also check other starts against an independent x-coordinate schedule.
+also check other starts against an independent x-coordinate schedule. With
+--no-analog build both sides without INCLUDE_ANALOGIZER, as os20lite does, and
+compare the LCD alone.
 """
 
 import argparse
@@ -46,8 +48,14 @@ def design(fpga, top):
     // independent oracle. The analog divider must fire at x=1,3,... .
     reg first_beat;
     always @(posedge clk_core_49152) first_beat<=!reset_n_analog;
-    wire ce_A = legacy_ce ? ref_ce[0] : (first_beat || (a.issue_lcd_read && x_count[0]));
     wire ce_B = analog_ce_pix;
+`ifdef INCLUDE_ANALOGIZER
+    wire ce_A = legacy_ce ? ref_ce[0] : (first_beat || (a.issue_lcd_read && x_count[0]));
+    localparam ANALOG = 1;
+`else
+    wire ce_A = ce_B;
+    localparam ANALOG = 0;
+`endif
     '''
     s += extract('    reg line_start;', '    // Video scanout from SDRAM')
     s += '''
@@ -80,7 +88,7 @@ def design(fpga, top):
     wire [24:0] {name}_addr;
     wire [10:0] {name}_len;
     wire {name}_early,{name}_rd,{name}_bit,{name}_clk,{name}_hb,{name}_vb,{name}_hs,{name}_vs,{name}_busy;
-    {module} #(.HAS_ANALOG_RASTER(1),.FETCH_CHUNK_WORDS(40),.LCD_H_READ_LEAD(10'd2)) {name} (
+    {module} #(.HAS_ANALOG_RASTER(ANALOG),.FETCH_CHUNK_WORDS(40),.LCD_H_READ_LEAD(10'd2)) {name} (
         {pin}
         .lcd_before_first_fetch({name}_early),.fetch_diag({name}_diag),
         .clk_video(clk_vid),.reset_n(reset_n_vid),
@@ -208,15 +216,17 @@ static bool run_case(int phase, int mode, bool indexed) {
 int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
     const int count = atoi(argv[1]) ? 5 : 1;
+    const int modes = atoi(argv[2]) ? 3 : 1;
     const int phases[] = {-1, 0, 4, 8, 12};
     for (int i = 0; i < count; ++i)
-        for (int mode = 0; mode < 3; ++mode)
+        for (int mode = 0; mode < modes; ++mode)
             for (int indexed = 0; indexed <= 1; ++indexed)
                 if (!run_case(phases[i], mode, indexed)) {
                     fprintf(stderr, "FAIL scanout coverage or burst count\n");
                     return 1;
                 }
-    puts("PASS Pocket LCD and analog differential scanout");
+    puts(modes == 3 ? "PASS Pocket LCD and analog differential scanout"
+                    : "PASS Pocket LCD differential scanout without Analogizer");
 }
 """
 
@@ -227,7 +237,11 @@ def main():
     parser.add_argument('--top', type=Path, help='override Pocket core_top.v')
     parser.add_argument('--verilator', default='verilator')
     parser.add_argument('--sweep', action='store_true', help='require phase-locked analog divider')
+    parser.add_argument('--no-analog', action='store_true', help='build without INCLUDE_ANALOGIZER')
     args = parser.parse_args()
+    defines = ['+define+POCKET_GUARD_FIRST_FETCH']
+    if not args.no_analog:
+        defines.append('+define+INCLUDE_ANALOGIZER')
     fpga = args.fpga.resolve()
     top = args.top or fpga / 'targets/pocket/core_top.v'
     with tempfile.TemporaryDirectory() as tmp:
@@ -236,10 +250,10 @@ def main():
         rtl.write_text(design(fpga, top))
         cpp.write_text(DRIVER)
         subprocess.run([args.verilator, '-Wno-fatal', '-Wno-BADVLTPRAGMA', '--cc', '--exe',
-                        '--build', '-j', '2', '--top-module', 'compare', '+define+INCLUDE_ANALOGIZER',
-                        '+define+POCKET_GUARD_FIRST_FETCH', rtl, fpga / 'test/altsyncram_stub.v',
+                        '--build', '-j', '2', '--top-module', 'compare', *defines, rtl, fpga / 'test/altsyncram_stub.v',
                         fpga / 'targets/pocket/frac_cen.v', cpp], cwd=tmp, check=True)
-        subprocess.run([tmp / 'obj_dir/Vcompare', str(int(args.sweep))], cwd=tmp, check=True)
+        subprocess.run([tmp / 'obj_dir/Vcompare', str(int(args.sweep)),
+                        str(int(not args.no_analog))], cwd=tmp, check=True)
 
 
 if __name__ == '__main__':
