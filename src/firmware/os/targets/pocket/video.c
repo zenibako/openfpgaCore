@@ -226,13 +226,20 @@ static void video_clear_all_buffers(void) {
     video_fill_all_buffers(0);
 }
 
-static void video_clear_mode_change_buffers(uint32_t old_frame_bytes) {
-    uint32_t bytes = vid_frame_bytes;
-    if (old_frame_bytes > bytes)
-        bytes = old_frame_bytes;
-    if (bytes < FB_SIZE)
-        bytes = FB_SIZE;
-    video_fill_all_buffers_bytes(0, bytes);
+/* Black out the buffers for a mode of new_frame_bytes, before that mode is
+ * programmed: the picture on screen then reads as black at either size, so the
+ * change needs neither a second clear nor a clean buffer presented first.
+ * Every buffer is cleared as far as the new mode reads; the shown one also as
+ * far as the old mode does, for a line the scanout has already picked. */
+static void video_clear_for_mode_change(uint32_t new_frame_bytes) {
+    uint32_t bytes = new_frame_bytes < FB_SIZE ? FB_SIZE : new_frame_bytes;
+    uint32_t shown = (FB_SWAP_CTRL >> 1) & 0x3;
+    for (uint32_t i = 0; i < 3; i++) {
+        uint32_t clear = (i == shown && vid_frame_bytes > bytes) ? vid_frame_bytes : bytes;
+        clear = video_clamp_frame_bytes(clear);
+        memset((void *)fb_addr[i], 0, clear);
+        of_cache_clean_range((void *)fb_addr[i], clear);
+    }
 }
 
 /* Palette shadow — needed to dim the app palette in overlay mode.
@@ -931,28 +938,14 @@ static void video_reset_buffer_roles(void) {
     counted_ready_serial = 0;
 }
 
-static void sync_swap_state(void);
-static int pick_free_buffer(void);
-
-static void video_force_present_clean_buffer(void) {
-    sync_swap_state();
-
-    int idx = pick_free_buffer();
-    of_cache_clean_range((void *)fb_addr[idx], vid_frame_bytes);
-    vrr_update_on_swap();
-    mark_buffer_ready(idx, 1);
-    of_video_wait_flip();
-    video_reset_buffer_roles();
-}
-
 int of_video_set_mode(const of_video_mode_t *mode) {
     of_video_mode_t normalized;
     uint32_t frame_bytes;
-    uint32_t old_frame_bytes = vid_frame_bytes;
     if (video_normalize_mode(mode, &normalized, &frame_bytes) < 0)
         return -1;
 
     video_wait_pending_swap_for_mode_change();
+    video_clear_for_mode_change(frame_bytes);
 
     uint32_t irq = video_irq_save_local();
     vid_mode = normalized;
@@ -969,10 +962,9 @@ int of_video_set_mode(const of_video_mode_t *mode) {
 #else
     TERM_FB_CTRL = 0;
 #endif
+    vrr_last_swap_cycles = read_cycles();
     video_irq_restore_local(irq);
 
-    video_clear_mode_change_buffers(old_frame_bytes);
-    video_force_present_clean_buffer();
     of_term_set_display_mode(DISPLAY_MODE_FRAMEBUFFER);
     /* An app now owns the display.  The next of_analogizer_refresh() applies the
      * persisted Pocket LCD mode (e.g. boot-with-Terminal, or re-asserting
@@ -1066,7 +1058,6 @@ int of_video_set_scaler_slots(const of_video_scaler_slot_t *slots,
 
 void of_video_set_color_mode(int mode) {
     of_video_mode_t next = vid_mode;
-    uint32_t old_frame_bytes = vid_frame_bytes;
     next.color_mode = (uint8_t)mode;
     next.stride = 0;
 
@@ -1076,16 +1067,15 @@ void of_video_set_color_mode(int mode) {
         return;
 
     video_wait_pending_swap_for_mode_change();
+    video_clear_for_mode_change(frame_bytes);
 
     uint32_t irq = video_irq_save_local();
     vid_mode = normalized;
     vid_frame_bytes = frame_bytes;
     video_reset_buffer_roles();
     video_program_visible_mode();
+    vrr_last_swap_cycles = read_cycles();
     video_irq_restore_local(irq);
-
-    video_clear_mode_change_buffers(old_frame_bytes);
-    video_force_present_clean_buffer();
 }
 
 /* Check whether a pending swap has completed and update software state.

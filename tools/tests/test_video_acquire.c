@@ -2,9 +2,11 @@
  * swap slot and vsync IRQ (gpu_core / axi_periph_slave semantics): a slow
  * GPU, back-to-back flips, a paused system menu, a wedged flip and delayed
  * presentation IRQs.  check_video_acquire.py substitutes the RV32 asm. */
+#define _GNU_SOURCE
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/mman.h>
 
 #define read_cycles regs_read_cycles     /* its body reads real MMIO */
 #include "regs.h"
@@ -16,6 +18,7 @@
 static const uintptr_t SWAP_CTRL_ADDR = FB_SWAP_CTRL;
 static const uintptr_t FENCE_ADDR = GPU_FENCE_REACHED_REG;
 static const uintptr_t VSYNC_PENDING_ADDR = VSYNC_IRQ_PENDING;
+static const uintptr_t MODE_SIZE_ADDR = FB_MODE_SIZE;
 #undef REG32
 static volatile uint32_t *mock_reg(uintptr_t addr);
 #define REG32(addr) (*mock_reg((uintptr_t)(addr)))
@@ -41,8 +44,13 @@ static uint32_t mock_csrrci_mie(void) {
 static void mock_csrrsi_mie(void) { mock_mstatus |= 0x8u; interrupt_at_kick(); }
 
 static void write_back_started(void);
+static uint32_t cleaned[3];                          /* bytes written back, per buffer */
 void of_cache_clean_range(void *addr, uint32_t size) {
-    (void)addr; (void)size;
+    for (int i = 0; i < 3; i++) {
+        uintptr_t base = i == 0 ? FB0_BASE : i == 1 ? FB1_BASE : FB2_BASE;
+        if ((uintptr_t)addr == base && size > cleaned[i])
+            cleaned[i] = size;
+    }
     write_back_started();
 }
 int  of_analogizer_is_enabled(void) { return 0; }
@@ -100,8 +108,11 @@ static void hw_step(void) {
     }
 }
 
+static void mode_size_access(void);
 static volatile uint32_t *mock_reg(uintptr_t addr) {
     hw_step();
+    if (addr == MODE_SIZE_ADDR)
+        mode_size_access();
     if (addr == SWAP_CTRL_ADDR) {
         swap_composed = swap_shadow = (hw_display << 1) | hw_pending;
         return &swap_shadow;
@@ -277,6 +288,62 @@ static void check_vsync_during_write_back(int masked) {
     assert(hw_display == 2 && buf_display == 2 && buf_ready == -1);
 }
 
+/* A mode change: when the new size is programmed, the shown buffer has to be
+ * black in memory (written back) at both sizes, and all three at the new one;
+ * the change itself then needs no flip and waits for no refresh. */
+static uint32_t change_from, change_to;
+static unsigned size_accesses;
+static int blank(uint32_t idx, uint32_t bytes) {
+    const uint8_t *p = (const uint8_t *)fb_addr[idx];
+    if (cleaned[idx] < bytes)
+        return 0;
+    for (uint32_t i = 0; i < bytes; i++)
+        if (p[i]) return 0;
+    return 1;
+}
+
+static void mode_size_access(void) {
+    if (!change_to)
+        return;
+    size_accesses++;
+    assert(blank(hw_display, change_from > change_to ? change_from : change_to));
+    for (uint32_t i = 0; i < 3; i++)
+        assert(blank(i, change_to));
+}
+
+static void check_mode_change(uint16_t w0, uint16_t h0, uint16_t w1, uint16_t h1, int pending) {
+    of_video_mode_t from = {w0, h0, 0, COLOR_MODE_RGB555, 0};
+    of_video_mode_t to = {w1, h1, 0, COLOR_MODE_RGB555, 0};
+    reset_presentation(0);
+    change_to = 0;
+    assert(of_video_set_mode(&from) == 0);
+    if (pending) {
+        of_video_flip();
+        hw_step();
+        assert(hw_pending && hw_display == 0);
+    }
+    for (int i = 0; i < 3; i++) {
+        memset((void *)fb_addr[i], 0xA5, FB1_BASE - FB0_BASE);
+        cleaned[i] = 0;
+    }
+    change_from = 2u * w0 * h0;
+    change_to = 2u * w1 * h1;
+    size_accesses = cpu_kicks = 0;
+    uint64_t t0 = now;
+    assert(of_video_set_mode(&to) == 0);
+    change_to = 0;
+    assert(size_accesses > 0 && cpu_kicks == 0 && !hw_pending);
+    assert(now - t0 < (pending ? VBLANK_CYCLES + MS(1) : MS(1)));
+    assert(hw_display == (uint32_t)pending);
+    assert(buf_display == (int)hw_display && buf_draw != buf_display && buf_ready == -1);
+
+    /* The first frame of the new mode goes up at the next refresh. */
+    uint32_t drawn = (uint32_t)buf_draw;
+    of_video_flip();
+    advance_vblank();
+    assert(hw_display == drawn && buf_display == (int)drawn && buf_draw != buf_display);
+}
+
 int main(void) {
     uint64_t t;
 
@@ -335,5 +402,16 @@ int main(void) {
     check_vsync_during_write_back(0);
     check_vsync_during_write_back(1);
     puts("PASS: a vsync during a CPU flip's write-back never frees the buffer it puts on screen");
+
+    for (int i = 0; i < 3; i++) {
+        void *want = (void *)fb_addr[i];
+        assert(mmap(want, FB1_BASE - FB0_BASE, PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) == want);
+    }
+    for (int pending = 0; pending < 2; pending++) {
+        check_mode_change(320, 240, 640, 480, pending);
+        check_mode_change(640, 480, 320, 240, pending);
+    }
+    puts("PASS: a mode change shows only black and waits for no refresh");
     return 0;
 }
