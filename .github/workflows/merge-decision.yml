@@ -1,0 +1,36 @@
+#------------------------------------------------------------------------------
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileType: SOURCE
+# SPDX-FileCopyrightText: (c) 2026, ThinkElastic <Think@Elastic.com>
+#------------------------------------------------------------------------------
+
+name: Merge decision
+
+# Records whether a PR is small enough to land on its own ("merge-decision"),
+# and turns auto-merge off on every push. Only reports unless the repository
+# variable MERGE_DECISION_MODE is "merge". The rules live in the called
+# workflow, which all of zenibako's repositories share.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review, converted_to_draft]
+  pull_request_review:
+    types: [submitted, dismissed]
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  merge-decision:
+    permissions:
+      checks: write
+      contents: write
+      pull-requests: write
+    uses: zenibako/butterscotch-pocket/.github/workflows/merge-decision.yml@main
+    with:
+      # Besides the shared list, changes here always need the owner.
+      review-paths: |
+        release/*
+        src/firmware/os/.contract.md5
+        tools/docker/*

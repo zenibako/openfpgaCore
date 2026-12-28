@@ -1,0 +1,68 @@
+#------------------------------------------------------------------------------
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileType: SOURCE
+# SPDX-FileCopyrightText: (c) 2026, ThinkElastic <Think@Elastic.com>
+#------------------------------------------------------------------------------
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # `make test`, one job per bench. bridge-rx is left out: it fails on main and
+  # is documented as no regression signal (AGENTS.md).
+  rtl:
+    runs-on: ubuntu-24.04
+    container: verilator/verilator:v5.054@sha256:da7845c38c2ab84133661a1b1e2d717d028fe0bc629cc06c77bb80571e610448
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        tests:
+          - sdram-all sram skid
+          - gpu axi-periph arbiter
+          - gpu-persp bridge-cmd savestate
+          - audio audio-mixer ddr3-fb hps-bridge hps-mouse hps-keyboard
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: make -C src/fpga/test ${{ matrix.tests }}
+
+  firmware-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Hardware/OS contract
+        run: tools/contract-check.sh
+      - name: SDK host tests
+        run: make -C src/firmware/api/test
+
+  # The one check the ruleset requires.
+  result:
+    name: CI result
+    if: ${{ always() }}
+    needs: [rtl, firmware-host]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every job to succeed or be skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<<"$NEEDS"
